@@ -1,6 +1,6 @@
 # M1.1 package bootstrap
 
-Status: candidate; local partial verification PASS, target CI pending. This is a narrow initial slice, not M1 acceptance.
+Status: merged and verified in Python 3.12 CI on PR and exact integrated dev. This is a narrow initial slice, not M1 acceptance.
 
 ## Decisions
 - Python 3.12 target, src layout, uv 0.10.0 and uv_build 0.10.0 for packaging. Version 0.1.0.dev0 is internal, not a release. No project license or publishing step.
@@ -22,3 +22,7 @@ Python 3.13.5 and uv 0.10.0, no external network access. Generated lock using uv
 
 ## Remaining M1 gates
 Core contracts, config, provider, MCP multi-page discovery, bounded read-only mock orchestration, reviewed dependency closure/lock, CI security checks, ruleset enforcement and exact integrated verification. Do not run live tools until later approved gates. Branch protection enforcement remains unverified; automatic branch deletion disabled per maintainer after M0 incident.
+
+## M1.1 integration receipt (2026-12-14)
+
+PR #6 candidate 1ea27f7f7d2609e0ba5a653105f3ff7a85ec741f passed [run 49387298171](https://github.com/ShadyLogic/TakleBox/actions/runs/49387298171): package install, lock check, Ruff, mypy, three CLI tests, wheel and sdist build, separate wheel install, SDK probe and audit. Merged dev 2628bbd5b7c424de888432a85ea208e0a1549da5 passed [run 49387556711](https://github.com/ShadyLogic/TakleBox/actions/runs/49387556711). Comparison with tested head reports no changed files. M1.1 complete, not M1 acceptance. Full dependency lock, pagination and branch enforcement remain open.
