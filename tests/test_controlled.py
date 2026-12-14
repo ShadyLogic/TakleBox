@@ -239,6 +239,10 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(reason=reason):
                 provider = Provider((proposal(),))
+
+                def fixed_bound(_: int, value: int | None = bound) -> int | None:
+                    return value
+
                 report = await run_controlled(
                     provider,
                     self.target,
@@ -246,7 +250,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
                     "lookup",
                     context(),
                     limits,
-                    input_bound=lambda _, bound=bound: bound,
+                    input_bound=fixed_bound,
                     approve=self.approve,
                 )
                 self.assertEqual(report.stop, StopReason.LIMIT)
