@@ -25,6 +25,10 @@ from taklebox.transports.mcp_http import MCPHTTPTransport, TransportFailure
 class Fixture:
     def __init__(self) -> None:
         self.mode = "normal"
+        self.redirect: str | None = None
+        self.requests: list[str] = []
+        self.call_started = threading.Event()
+        self.release_call = threading.Event()
         self.calls: list[str] = []
         self.cursors: list[str | None] = []
         fixture = self
@@ -34,7 +38,14 @@ class Fixture:
                 pass
 
             def do_POST(self) -> None:
+                fixture.requests.append(self.path)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if fixture.redirect is not None and self.path == "/mcp":
+                    self.send_response(307)
+                    self.send_header("Location", fixture.redirect)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 method = body["method"]
                 params = body.get("params", {})
                 if method.startswith("notifications/"):
@@ -73,6 +84,9 @@ class Fixture:
                         result["nextCursor"] = "page2"
                 elif method == "tools/call":
                     fixture.calls.append(params["name"])
+                    fixture.call_started.set()
+                    if fixture.mode == "hold_call":
+                        fixture.release_call.wait(timeout=10)
                     result = {
                         "content": [{"type": "text", "text": "fixture"}],
                         "structuredContent": {"status": "ok"},
@@ -87,7 +101,11 @@ class Fixture:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    # Expected when the client times out or cancels an in-flight call.
+                    pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(
@@ -100,6 +118,7 @@ class Fixture:
         return f"http://127.0.0.1:{self.server.server_port}/mcp"
 
     def close(self) -> None:
+        self.release_call.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
@@ -292,3 +311,96 @@ class MCPHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(tool["effect"] == "unknown" for tool in output["tools"]))
         self.assertEqual(self.fixture.cursors, [None, "page2"])
         self.assertEqual(self.fixture.calls, [])
+
+    async def test_distinct_endpoints_never_cross_dispatch(self) -> None:
+        other = Fixture()
+        self.addCleanup(other.close)
+        alpha = self.transport(allowed_calls=("lookup",))
+        beta = MCPHTTPTransport(ServerConfig("beta", other.url), allowed_calls=("lookup",))
+        self.assertNotEqual(self.fixture.url, other.url)
+        await alpha.connect(context())
+        await beta.connect(context())
+        try:
+            a_tools = await alpha.discover(context())
+            b_tools = await beta.discover(context())
+            registry = ToolRegistry.build(a_tools + b_tools)
+            self.assertEqual(len(registry.entries), 4)
+            self.assertEqual(self.fixture.cursors, [None, "page2"])
+            self.assertEqual(other.cursors, [None, "page2"])
+            args = JsonObject('{"query":"sample"}')
+            with self.assertRaises(TransportFailure):
+                await alpha.call(b_tools[0].ref, args, context())
+            with self.assertRaises(TransportFailure):
+                await beta.call(a_tools[0].ref, args, context())
+            self.assertEqual(self.fixture.calls, [])
+            self.assertEqual(other.calls, [])
+            await alpha.call(a_tools[0].ref, args, context())
+            self.assertEqual(self.fixture.calls, ["lookup"])
+            self.assertEqual(other.calls, [])
+            await beta.call(b_tools[0].ref, args, context())
+            self.assertEqual(self.fixture.calls, ["lookup"])
+            self.assertEqual(other.calls, ["lookup"])
+        finally:
+            await beta.close(context())
+            await alpha.close(context())
+
+    async def test_redirects_do_not_reach_other_destination(self) -> None:
+        other = Fixture()
+        self.addCleanup(other.close)
+        for target in (self.fixture.url.replace("/mcp", "/alternate"), other.url):
+            with self.subTest(target=target):
+                self.fixture.redirect = target
+                self.fixture.requests.clear()
+                transport = self.transport()
+                with self.assertRaises(TransportFailure):
+                    await transport.connect(context())
+                self.assertTrue(self.fixture.requests)
+                self.assertTrue(all(path == "/mcp" for path in self.fixture.requests))
+                self.assertEqual(other.requests, [])
+                self.assertEqual(self.fixture.calls, [])
+                self.assertEqual(other.calls, [])
+                await transport.close(context())
+
+    async def test_inflight_timeout_clears_snapshot_and_does_not_retry(self) -> None:
+        transport = self.transport(allowed_calls=("lookup",))
+        await transport.connect(context())
+        try:
+            tools = await transport.discover(context())
+            self.fixture.mode = "hold_call"
+            args = JsonObject('{"query":"sample"}')
+            with self.assertRaises(TransportFailure) as failure:
+                await transport.call(tools[0].ref, args, context(1))
+            self.assertTrue(self.fixture.call_started.is_set())
+            self.assertEqual(failure.exception.kind, FailureKind.TIMEOUT)
+            self.assertTrue(failure.exception.may_have_dispatched)
+            with self.assertRaises(TransportFailure) as stale:
+                await transport.call(tools[0].ref, args, context())
+            self.assertFalse(stale.exception.may_have_dispatched)
+            self.assertEqual(self.fixture.calls, ["lookup"])
+        finally:
+            self.fixture.release_call.set()
+            await transport.close(context())
+
+    async def test_inflight_cancellation_propagates_and_clears_snapshot(self) -> None:
+        transport = self.transport(allowed_calls=("lookup",))
+        await transport.connect(context())
+        try:
+            tools = await transport.discover(context())
+            self.fixture.mode = "hold_call"
+            args = JsonObject('{"query":"sample"}')
+            task = asyncio.create_task(transport.call(tools[0].ref, args, context(5)))
+            try:
+                async with asyncio.timeout(3):
+                    while not self.fixture.call_started.is_set():
+                        await asyncio.sleep(0.005)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            with self.assertRaises(TransportFailure) as stale:
+                await transport.call(tools[0].ref, args, context())
+            self.assertFalse(stale.exception.may_have_dispatched)
+            self.assertEqual(self.fixture.calls, ["lookup"])
+        finally:
+            self.fixture.release_call.set()
+            await transport.close(context())
