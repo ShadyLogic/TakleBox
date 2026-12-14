@@ -1,6 +1,9 @@
 # Execution, state and ledger
 
-Status: proposed. The runtime is authoritative about recorded observations, not omniscient about external effects.
+Status: M1.6 candidate implements a limited fixture-only loop in core/engine.py. The full policy/approval, credential, durable dispatch intent, state and ledger pipeline below remains proposed. The runtime is authoritative about recorded observations, not omniscient about external effects.
+
+## M1 fixture subset
+A trusted caller owns the connected transport and registry and supplies independent fixture read-only grants bound to exact references; ordinary YAML grants and server annotations do not authorize execution. At most one proposal per generation, one granted server namespace, no retries, stop on first failure. Validate the restricted projected and effective flat schemas, reject extra arguments, check call IDs and bound time, per-generation output tokens, admitted dispatches and approximate context/result bytes. Only selected scalar structured result fields return to the model with protocol-only status; raw content is not forwarded. Reports keep in-memory outcomes and separately labeled unverified model text. Ambiguous transport or tool errors stop UNKNOWN; cancellation propagates without retry. Durable intent, full approval binding, verified domain effects, full token accounting, production redaction and recovery remain later gates. See [engine verification](../verification/m1-engine.md).
 
 ## Pipeline
 1. Reserve budget, resolve exact registered tool and snapshot version. Validate projected arguments; forbid managed secret fields.
