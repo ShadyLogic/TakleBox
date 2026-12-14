@@ -23,6 +23,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [Configuration](docs/specifications/configuration.md) | Proposed declarative configuration and extensions |
 | [Threat model](docs/security/threat-model.md) | Trust boundaries, abuse cases and mitigations |
 | [Verification](docs/verification/test-strategy.md) | Acceptance evidence and test approach |
+| [M0 SDK compatibility](docs/verification/m0-sdk-compatibility.md) | Isolated compatibility experiment and evidence gates |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
@@ -33,4 +34,4 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
 
-No installation commands are provided until a runnable implementation exists. License selection remains with the maintainer; do not assume an open-source license or permission to redistribute.
+No installation commands are provided until a runnable implementation exists. TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.
