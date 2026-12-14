@@ -1,6 +1,6 @@
 # M1.4 Ollama provider candidate
 
-Status: proposed implementation; target SDK and candidate tests NOT RUN. Existing M0 mock verified SDK 0.6.5 and HTTPX 0.29.0; not evidence of this async adapter. No live inference or MCP execution.
+Status: merged and verified on PR and exact integrated dev CI with pinned SDK 0.6.5 and HTTPX 0.29.0 using synthetic HTTP responses. No live inference or MCP execution.
 
 ## Design and scope
 
@@ -22,3 +22,7 @@ Candidate tests cover exact provider-facing schema, options and auth stripping, 
 ## Next gates
 
 Commit reviewed generated lock, pass exact candidate CI, review and merge, verify integrated dev. Implement generic MCP transport/registry in M1.5, including collision checks and multi-page wire testing. No actual dispatch yet.
+
+## M1.4 integration receipt (2026-12-14)
+
+Initial run 49391874887 generated the expanded lock; subsequent run 49392127483 identified interleaved diagnostic lines in extracted TOML. Removed those lines and hardened generator output, preserving package records and hashes. Run 49392464068 passed lock/install but failed lint. Run 49392869453 passed lint/format/mypy/audits/build but failed to launch the temporary uv test environment. Fixed overlay lifetime without removing network isolation. Run 49393326920 executed tests and identified invalid /api/show fixtures: exact v0.6.5 SDK source confirms model_info is required. Corrected fixtures, added malformed-response regression and asserted generation was reached in truncation/unknown alias tests. Final PR head cadf9d4503694376d7a38a6c950084f69978c922 passed [run 49393564626](https://github.com/ShadyLogic/TakleBox/actions/runs/49393564626) (29 tests, 55 subtests, both audits, strict types, formatting, wheel install). Integrated dev dc99f11322d53bd8d9b5d75e35059150bfabf097 passed [run 49393683593](https://github.com/ShadyLogic/TakleBox/actions/runs/49393683593); comparison reports no changed files from tested head. Runtime license inventory covers 13 external packages: MIT, BSD-3-Clause, MPL-2.0 (certifi), PSF-2.0 (typing_extensions); preserve notices, not full legal audit. No known vulnerabilities reported. M1.4 complete within mock scope; live model, real execution, full lock and branch enforcement remain open.
