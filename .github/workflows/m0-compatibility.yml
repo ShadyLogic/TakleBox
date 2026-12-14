@@ -127,5 +127,6 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/taklebox-wheel/bin/python" --no-deps dist/*.whl
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from pathlib import Path; from taklebox.config import load_config; assert load_config(Path('examples/agent.yaml')).version == 1"
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from taklebox.providers.ollama import OllamaProvider; assert OllamaProvider is not None"
+          "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from taklebox.transports.mcp_http import MCPHTTPTransport; assert MCPHTTPTransport is not None"
           "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" --version
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -m taklebox --help

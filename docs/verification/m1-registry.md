@@ -1,6 +1,6 @@
 # M1.5a namespaced tool registry
 
-Status: candidate; CI NOT RUN at authoring. R01-R02 partial implementation; MCP wire discovery and execution remain separate work.
+Status: merged and verified on PR and integrated dev CI. R01-R02 partial implementation; MCP wire discovery and execution remain separate work.
 
 ## Scope and decisions
 
@@ -17,3 +17,7 @@ Synthetic tests cover namespaced duplicate original names, deterministic orderin
 ## Next gates
 
 Review exact candidate CI and merge to dev only after pass; verify integrated CI. M1.5b implements pinned MCP SDK transport, lifecycle/deadline handling and wire pagination, cycles/limits, namespace and error coverage. M1.6 bounded synthetic read-only execution and local validation; M1.7 CLI; M1.8 reviewed runtime/dev lock and branch enforcement verification.
+
+## M1.5a integration receipt (2026-12-14)
+
+Final PR #10 head ed62ddb276edd60ee0bd01a03022d21cf26e7bc6 passed [run 49394120320](https://github.com/ShadyLogic/TakleBox/actions/runs/49394120320): 35 tests, 61 subtests, lint, formatting, strict mypy, both audits and clean wheel install. Exact merged dev aef49f2e517ff511c867b42dbeee0419b626de72 passed [run 49394371368](https://github.com/ShadyLogic/TakleBox/actions/runs/49394371368); comparison reports no file differences. M1.5a complete; M1.5b remains open.
