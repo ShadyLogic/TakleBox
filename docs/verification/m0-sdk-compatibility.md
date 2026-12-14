@@ -1,6 +1,6 @@
 # M0 SDK compatibility experiment
 
-Status: first candidate failed during SDK import; corrected candidate execution pending. This is a disposable selection experiment, not production runtime code or evidence of M1-M4 completion.
+Status: final PR #3 candidate passed within the defined mock scope and merged. See [M0 acceptance](m0-acceptance.md). This is a disposable selection experiment, not production runtime code or evidence of M1-M4 completion.
 
 ## Scope and inputs
 
@@ -31,6 +31,11 @@ All checks are selection evidence only. S08 is a narrow canary test, not a compr
 - Python 3.12.16 and all 32 resolved packages installed; uv pip check passed; license metadata inventory printed. S01 installation/compatibility passed, but import failed; full S01 gate not accepted. S02-S08 and S10 NOT RUN. S09 audit skipped, license review pending.
 - Root cause: MCP 2.3.0 does not export RequestTimeoutError at package root. Current unversioned client documentation differs from installed API. Use MCPError and assert the documented v2 REQUEST_TIMEOUT code; unexpected MCP errors still fail. Use an explicit Pydantic return type for the fixture's output contract and assert the synthetic canary is present in raw structured output before filtering. The audit now runs independently of probe success when dependency setup succeeds. No version downgrade or skipped assertions.
 - References: https://py.sdk.modelcontextprotocol.io/es/migration/ (v2 timeout code), https://py.sdk.modelcontextprotocol.io/servers/structured-output/ (typed output). Exact tagged source was unavailable during review. Corrected candidate must be validated by CI.
+
+## Second and final candidate evidence
+
+- 512b174834d5a6cd8c50ca667cfb7f7ecbcf3c0a, run 49380409955: SDK imports and independent MCP discovery succeeded; provider schema equality assertion failed because Ollama's typed representation did not preserve all local JSON Schema keywords. Dependency audit passed. Corrected by explicit provider schema projection, retaining complete local validation and adding missing/extra argument rejection tests.
+- 743c544c9e3003f1cd789ea481cf5910eb36a6ec, [run 49380779663](https://github.com/ShadyLogic/TakleBox/actions/runs/49380779663), job 151978540702: SUCCESS. S01-S08 passed within mock scope; S09 audit and license inventory passed; S10 single-page PASS, multi-page wire NOT RUN. See acceptance report for exact versions and scope. Merge into dev 30b6c3e7e88953cc7de10ce119ee19c22ba41891; script, workflow and requirement blob IDs match tested candidate. No post-merge workflow ran under original triggers.
 
 ## Evidence and execution
 

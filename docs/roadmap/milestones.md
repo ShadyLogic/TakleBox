@@ -1,6 +1,6 @@
 # Roadmap and acceptance gates
 
-Status as of 2026-12-14: Phase 0 observations recorded; M0 documentation candidate only. All implementation milestones NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
+Status as of 2026-12-14: Phase 0 recorded; M0 compatibility probe passed and merged; [formal acceptance review](../verification/m0-acceptance.md) pending. All implementation milestones NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
 
 | Milestone | Deliverables and exit criteria | Requirements |
 | --- | --- | --- |
@@ -19,12 +19,12 @@ Status as of 2026-12-14: Phase 0 observations recorded; M0 documentation candida
 | M12 Evaluation | Repeatable comparisons with controlled fixtures, transparent metrics, limitations and reproducibility | R19 |
 
 ## Current blockers and decisions
-- No runtime source, lockfile, CI or acceptance evidence yet.
-- Documentation-based runtime comparison completed; proposed SDK-based custom core in ADR 0002. Pinned dependency compatibility, mock experiment and maintainer decision remain open.
+- No production runtime source or committed implementation lockfile yet. M0 probe CI passed on PR #3; exact integrated and promotion commit checks remain pending.
+- Documentation-based runtime comparison and version-pinned mock experiment completed; SDK-based custom core in ADR 0002 recommended for acceptance. Multi-page wire tests, production lockfile and enforcement verification carried to M1 with explicit maintainer approval; no live-provider or production security claims.
 - Maintainer confirmed branch workflow/settings; actual ruleset enforcement and future required CI checks remain unverified. Maintainer decided no project license on 2026-12-14; preserve third-party obligations. Do not alter repository settings implicitly.
 - BLOCBIRD has RTX 2080 8 GiB VRAM and 16 GB installed RAM in last observed inventory; 32 GB upgrade pending at observation. Reverify before performance tests.
 - Phase 0 live integration is exploratory evidence only, not TakleBox acceptance. Persistent identity reclaim untested; exposed credentials must not be reused.
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-Review M0 documentation, resolve decisions, then create a focused M1 implementation PR. Prefer a minimal vertical slice over scaffolding all future components.
+Review the M0 acceptance report and proposed deferrals, merge its PR only with maintainer approval, verify CI on exact dev, then promote dev to main via a reviewed merge-commit PR and verify exact main. Only then create a focused M1 implementation PR. Prefer a minimal vertical slice over scaffolding all future components.

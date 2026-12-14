@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** documentation foundation (M0 candidate). No runtime, security guarantees, or production deployment are implemented yet.
+**Status:** M0 foundation and isolated SDK compatibility verified within the documented scope; [acceptance review](docs/verification/m0-acceptance.md) pending. No runtime, security guarantees, or production deployment are implemented yet.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -24,6 +24,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [Threat model](docs/security/threat-model.md) | Trust boundaries, abuse cases and mitigations |
 | [Verification](docs/verification/test-strategy.md) | Acceptance evidence and test approach |
 | [M0 SDK compatibility](docs/verification/m0-sdk-compatibility.md) | Isolated compatibility experiment and evidence gates |
+| [M0 acceptance](docs/verification/m0-acceptance.md) | Exact-candidate evidence, proposed disposition and promotion gates |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
