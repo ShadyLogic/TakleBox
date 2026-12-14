@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1 implementation and integrated verification complete; [M1 accepted and promoted](docs/verification/m1-acceptance.md); M2 design accepted; M2.1 shared validation merged and verified; M2.2 policy merged and verified; M2.3 approval candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1 implementation and integrated verification complete; [M1 accepted and promoted](docs/verification/m1-acceptance.md); M2 design accepted; M2.1 shared validation merged and verified; M2.2 policy merged and verified; M2.3 approval merged and verified; M2.4 budget candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -45,6 +45,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M2.1 validation](docs/verification/m2-validation.md) | Shared bounded schema and argument validation |
 | [M2.2 policy](docs/verification/m2-policy.md) | Immutable actions and trusted local authorization contracts |
 | [M2.3 approval](docs/verification/m2-approval.md) | Single-use run-local approval binding and expiry |
+| [M2.4 budgets](docs/verification/m2-budget.md) | Cumulative execution reservations, deadlines, rate and cancellation |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
