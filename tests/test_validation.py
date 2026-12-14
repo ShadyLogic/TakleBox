@@ -127,3 +127,21 @@ class ValidationTests(unittest.TestCase):
         self.assertFalse(validate_arguments(JsonObject(), too_large))
         with self.assertRaises(SchemaError):
             project_flat_schema(too_large)
+
+    def test_projection_expansion_is_bounded(self) -> None:
+        base = JsonObject('{"type":"object","properties":{"q":{"type":"string","description":""}}}')
+        schema = JsonObject.from_mapping(
+            {
+                "type": "object",
+                "properties": {
+                    "q": {
+                        "type": "string",
+                        "description": "x" * (MAX_SCHEMA_BYTES - len(base.text)),
+                    }
+                },
+            }
+        )
+        self.assertEqual(len(schema.text), MAX_SCHEMA_BYTES)
+        self.assertTrue(validate_arguments(JsonObject(), schema))
+        with self.assertRaises(SchemaError):
+            project_flat_schema(schema)
