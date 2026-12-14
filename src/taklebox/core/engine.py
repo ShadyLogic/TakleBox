@@ -61,6 +61,9 @@ class RunLimits:
             raise ValueError("invalid fixture run limits")
 
 
+_DEFAULT_LIMITS = RunLimits()
+
+
 @dataclass(frozen=True, slots=True)
 class RunReport:
     stop: StopReason
@@ -125,7 +128,7 @@ async def run_fixture(
     grants: tuple[FixtureGrant, ...],
     objective: str,
     context: OperationContext,
-    limits: RunLimits = RunLimits(),
+    limits: RunLimits = _DEFAULT_LIMITS,
 ) -> RunReport:
     """Run against a trusted, already connected synthetic fixture only."""
     approved = {grant.ref: grant for grant in grants}
@@ -133,8 +136,8 @@ async def run_fixture(
         raise ValueError("duplicate or cross-server fixture grant")
     projected = registry.project(tuple(approved))
     exposed = {tool.alias: tool for tool in projected}
-    for tool in projected:
-        if registry.resolve(tool.alias).effect in (Effect.MUTATION, Effect.DESTRUCTIVE):
+    for projected_tool in projected:
+        if registry.resolve(projected_tool.alias).effect in (Effect.MUTATION, Effect.DESTRUCTIVE):
             raise ValueError("non-read-only fixture grant")
 
     messages = [Message(Role.USER, objective)]
