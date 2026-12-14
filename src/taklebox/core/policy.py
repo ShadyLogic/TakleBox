@@ -52,7 +52,11 @@ def _identity(value: str) -> None:
 
 
 def _digest(value: str) -> None:
-    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
         raise PolicyError("invalid digest")
 
 
@@ -69,9 +73,7 @@ def registry_digest(registry: ToolRegistry) -> str:
             {
                 "ref": _ref_data(descriptor.ref),
                 "alias": entry.alias,
-                "description": JsonObject.from_mapping(
-                    {"text": descriptor.description}
-                ).digest(),
+                "description": JsonObject.from_mapping({"text": descriptor.description}).digest(),
                 "annotations": descriptor.annotations.digest(),
                 "advisory_effect": descriptor.effect.value,
             }
