@@ -1,6 +1,6 @@
 # M1.5b MCP transport candidate
 
-Status: implementation candidate; local execution NOT RUN. R01-R02. No live servers or production security claim.
+Status: merged and verified on PR and exact integrated dev CI. R01-R02. No live servers or production security claim.
 
 ## Design
 
@@ -20,3 +20,7 @@ New pins require expanded uv.lock. Retain prior lock deliberately until the CI g
 ## Next gates
 
 Verify actual lock and exact candidate CI. Review and merge, verify integrated dev. M1.6 implements bounded synthetic read-only orchestration and local argument validation; M1.7 CLI; M1.8 final verification including dependency/dev lock and branch enforcement. No M1.5b acceptance until wire tests pass.
+
+## M1.5b integration receipt (2026-12-14)
+
+Initial run 49395053817 generated the expanded 36-entry lock (446 artifact hashes); extracted bytes matched runner SHA-256 9a8d097881feb0dbc6542d9f53077472463386d32f53cca1782816443b600537, committed db6800b4. Run 49395307974 passed locked installation and audits but failed syntax/import due to a stray closing brace; fixed syntax and fixture formatting. Final head 2ba92a30514d5fe0bc61620cb29cb37c3ba87b61 passed [run 49395651551](https://github.com/ShadyLogic/TakleBox/actions/runs/49395651551): 40 tests, 64 subtests, lint, strict typing, locked audit, wheel verification and SDK regression. Exact integrated dev 6efdc09bbb2424a4099aee81f8b848a5d0f3f82a passed [run 49395885411](https://github.com/ShadyLogic/TakleBox/actions/runs/49395885411); comparison reports no changed files. Linux installed metadata includes MIT, MIT-0, BSD-3-Clause, Apache-2.0, MPL-2.0 and PSF-2.0; both audits report no known vulnerabilities. Platform-specific uninstalled dependency metadata and full redistribution review remain open. M1.5b complete within tested scope; in-flight cancellation/timeout, redirects and distinct endpoint tests remain M1 acceptance follow-ups.
