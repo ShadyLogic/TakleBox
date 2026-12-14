@@ -79,6 +79,9 @@ class BudgetLimits:
             raise ValueError("invalid time budget limit")
 
 
+_DEFAULT_LIMITS = BudgetLimits()
+
+
 @dataclass(frozen=True, slots=True)
 class BudgetUsage:
     turns: int
@@ -100,7 +103,7 @@ class RunBudget:
     def __init__(
         self,
         deadline: float,
-        limits: BudgetLimits = BudgetLimits(),
+        limits: BudgetLimits = _DEFAULT_LIMITS,
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
