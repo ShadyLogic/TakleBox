@@ -1,6 +1,6 @@
 # M1.7 command-line interface candidate
 
-Status: candidate; local tests, lint and type checks NOT RUN. R01-R02. No live tool execution.
+Status: merged and verified on PR and integrated dev CI. R01-R02. No live tool execution.
 
 ## Commands and decisions
 
@@ -17,3 +17,7 @@ Add subprocess tests for validation and invalid-file diagnostic sanitization, re
 ## Next gates
 
 Review exact candidate CI, merge and verify integrated dev. M1.8 closes outstanding transport edge cases, development dependency lock, repository protection enforcement review and acceptance evidence. No production security, live inference or live execution claim.
+
+## M1.7 integration receipt (2026-12-14)
+
+Initial PR #13 run 49400091394 passed 51 tests and 76 subtests, strict typing, lint, audits and wheel installation, but failed formatting in demo.py. Formatting-only correction produced head cbc729ec8dae35a61c904e748a7dde853542b15e, which passed [run 49400489237](https://github.com/ShadyLogic/TakleBox/actions/runs/49400489237). Exact integrated dev c3a248dd6adad6cc5f61d4fb24118f88fb5d7221 passed [run 49400640713](https://github.com/ShadyLogic/TakleBox/actions/runs/49400640713); comparison reports no file differences. M1.7 complete within its synthetic/discovery-only scope.
