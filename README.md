@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -32,6 +32,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M1 registry](docs/verification/m1-registry.md) | Namespaced snapshots, aliases and explicit schema projection |
 | [M1 MCP transport](docs/verification/m1-mcp-transport.md) | Loopback SDK adapter and wire pagination fixtures |
 | [M1 engine](docs/verification/m1-engine.md) | Bounded synthetic read-only orchestration and composed SDK fixture |
+| [M1 CLI](docs/verification/m1-cli.md) | Offline validation/demo and explicit discovery |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
@@ -52,7 +53,16 @@ uv run --locked taklebox --version
 uv run --locked taklebox --help
 ```
 
-Only CLI version/help are implemented. M1.3 adds a configuration API and [synthetic example](examples/agent.yaml), not a running agent or validate CLI yet. All other commands are rejected. This is not an agent runtime yet; do not deploy or provide real credentials. See [M1 bootstrap](docs/verification/m1-bootstrap.md) for development checks and limitations.
+The M1.7 candidate adds:
+
+```sh
+uv run --locked taklebox validate examples/agent.yaml
+uv run --locked taklebox demo
+# Only against an operator-authorized local synthetic MCP fixture:
+uv run --locked taklebox discover examples/agent.yaml --server fixture
+```
+
+Validation and the fixed in-memory demo are offline. Discovery requires a configured literal loopback endpoint and explicit server selection; the example does not start a server. Discovery exposes metadata only, not callable authority. No real inference or live tool execution command is enabled. Do not deploy or provide credentials. See [CLI verification](docs/verification/m1-cli.md) for limitations.
 
 ## License
  TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.

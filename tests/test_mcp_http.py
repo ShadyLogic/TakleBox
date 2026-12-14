@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
@@ -254,3 +258,37 @@ class MCPHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(chat_calls), 2)
         finally:
             await transport.close(context())
+
+    async def test_cli_discovery_never_dispatches(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.yaml"
+            source = Path("examples/agent.yaml").read_text(encoding="utf-8")
+            path.write_text(
+                source.replace("http://127.0.0.1:8000/mcp", self.fixture.url),
+                encoding="utf-8",
+            )
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    sys.executable,
+                    "-m",
+                    "taklebox",
+                    "discover",
+                    str(path),
+                    "--server",
+                    "fixture",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(result.stderr)
+        output = json.loads(result.stdout)
+        self.assertEqual(output["mode"], "discovery_only")
+        self.assertFalse(output["execution_enabled"])
+        self.assertEqual([tool["name"] for tool in output["tools"]], ["lookup", "other"])
+        self.assertTrue(all(tool["effect"] == "unknown" for tool in output["tools"]))
+        self.assertEqual(self.fixture.cursors, [None, "page2"])
+        self.assertEqual(self.fixture.calls, [])

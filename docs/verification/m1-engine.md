@@ -1,6 +1,6 @@
 # M1.6 bounded fixture orchestration
 
-Status: candidate; local tests/lint/type checks NOT RUN. R01-R02 partial M1 implementation. Not an authorization engine or live deployment.
+Status: merged and verified on PR and integrated dev CI. R01-R02 partial M1 implementation. Not an authorization engine or live deployment.
 
 ## Scope and decisions
 
@@ -17,3 +17,7 @@ Six synthetic engine contract tests exercise successful read and paired history,
 ## Next gates
 
 Review and merge only after exact candidate CI. Verify integrated dev. M1.7 CLI validate/discover and safe synthetic demo entrypoint, then M1.8 remaining wire negative tests, reviewed full development lock, branch enforcement and M1 acceptance. No live inference, live tool calls or production security claim.
+
+## M1.6 integration receipt (2026-12-14)
+
+Initial PR #12 run 49396489563 passed 47 tests and 76 subtests, including the composed SDK fixture, but failed Ruff B008 and strict mypy. Fixed immutable default instance and selected-tool variable narrowing without changing behavior. Exact PR head 4b282e02f7d9d6d7e5c21feb334d04955d271337 passed [run 49396907659](https://github.com/ShadyLogic/TakleBox/actions/runs/49396907659): 47 tests, 76 subtests, both audits, strict typing and clean wheel install. Integrated dev 76aad44ed1578fd7b6c91215d28d4d646359d163 passed [run 49399664646](https://github.com/ShadyLogic/TakleBox/actions/runs/49399664646); comparison reports no file differences. M1.6 complete within synthetic scope. Live authorization, durable intent and full security remain outstanding.
