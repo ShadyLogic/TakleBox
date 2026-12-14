@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration candidate in review. No inference, tool execution, production security guarantees or deployment are implemented yet.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -28,6 +28,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M1 bootstrap](docs/verification/m1-bootstrap.md) | Initial package, lock and CI validation |
 | [M1 core contracts](docs/verification/m1-core-contracts.md) | Provider/transport boundaries and invariant checks |
 | [M1 configuration](docs/verification/m1-configuration.md) | Parser validation, dependency-lock preparation and remaining gates |
+| [M1 Ollama adapter](docs/verification/m1-ollama.md) | Initial provider implementation and mock contract checks |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |

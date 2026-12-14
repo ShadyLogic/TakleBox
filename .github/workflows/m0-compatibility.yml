@@ -78,9 +78,19 @@ jobs:
           uvx ruff@0.15.0 check src tests
           uvx ruff@0.15.0 format --check src tests
       - name: Type check
-        run: uvx --with types-PyYAML==6.0.12.20261103 mypy@1.19.1 src tests
+        run: uv run --locked --with types-PyYAML==6.0.12.20261103 --with mypy==1.19.1 mypy src tests
       - name: Unit and contract tests
-        run: uv run --locked --with pytest==9.0.2 python -m pytest -q
+        run: |
+          TEST_PYTHON=$(uv run --locked --with pytest==9.0.2 python -c 'import sys; print(sys.executable)')
+          sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" "$3" -m pytest -q' _ "$(id -un)" "$HOME" "$TEST_PYTHON"
+      - name: Record installed project dependency license metadata
+        run: |
+          .venv/bin/python - <<'PY'
+          from importlib.metadata import distributions
+          for d in sorted(distributions(), key=lambda x: x.metadata['Name'].lower()):
+              m = d.metadata
+              print(m['Name'], d.version, m.get('License-Expression') or m.get('License') or m.get_all('Classifier', []) or 'UNSPECIFIED')
+          PY
       - name: Audit locked runtime dependencies
         run: |
           uv export --locked --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/taklebox-runtime.txt"
@@ -92,5 +102,6 @@ jobs:
           uv pip sync --require-hashes --python "$RUNNER_TEMP/taklebox-wheel/bin/python" "$RUNNER_TEMP/taklebox-runtime.txt"
           uv pip install --python "$RUNNER_TEMP/taklebox-wheel/bin/python" --no-deps dist/*.whl
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from pathlib import Path; from taklebox.config import load_config; assert load_config(Path('examples/agent.yaml')).version == 1"
+          "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from taklebox.providers.ollama import OllamaProvider; assert OllamaProvider is not None"
           "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" --version
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -m taklebox --help
