@@ -1,6 +1,6 @@
 # Verification strategy
 
-Status: planned; no runtime checks have been executed. Tests must use isolated temporary stores, fake inference providers, SDK-compatible mock MCP servers and synthetic identities. Default CI denies live external tool calls and contains no real credentials.
+Status: M0 and M1 synthetic tests implemented and run; see individual acceptance records. Later milestone suites remain planned unless separately evidenced. Tests must use isolated temporary stores, fake inference providers, SDK-compatible mock MCP servers and synthetic identities. Default CI denies live external tool calls and contains no real credentials.
 
 | Suite | Evidence |
 | --- | --- |
@@ -17,4 +17,4 @@ Status: planned; no runtime checks have been executed. Tests must use isolated t
 Only operator-approved manual runs using isolated test identities and bounded actions after mock gates. Never use exposed Phase 0 credentials. Confirm server response, not UI checkmarks. Record approved/denied attempts, classified outcomes, exact tested SHA, config/schema versions, model digest, prompt, host RAM/VRAM, and sanitized source events. No destructive tests against real services.
 
 ## Acceptance record template
-Milestone / requirement IDs; candidate SHA; environment; fixture versions; commands and CI links; per-gate PASS/FAIL/SKIPPED/BLOCKED/NOT RUN; defects, residual risks and rollback; maintainer decision. No green mock run substitutes for required live verification. For docs M0, check relative links, terminology, requirement/gate traceability, security boundaries, absence of secrets and reviewed alternatives. GitHub Actions planned, not enabled by this document.
+Milestone / requirement IDs; candidate SHA; environment; fixture versions; commands and CI links; per-gate PASS/FAIL/SKIPPED/BLOCKED/NOT RUN; defects, residual risks and rollback; maintainer decision. No green mock run substitutes for required live verification. For docs M0, check relative links, terminology, requirement/gate traceability, security boundaries, absence of secrets and reviewed alternatives. GitHub Actions runs both locked jobs on dev/main PRs and pushes. Actual main-target execution remains to be verified at M1 promotion. Checks are procedural requirements on the private GitHub Free repository, not platform-enforced merge gates.

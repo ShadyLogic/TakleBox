@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** M0 foundation and isolated SDK compatibility verified within the documented scope; [acceptance review](docs/verification/m0-acceptance.md) pending. No runtime, security guarantees, or production deployment are implemented yet.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1 implementation and integrated verification complete; [M1 acceptance proposed](docs/verification/m1-acceptance.md), pending maintainer decision and promotion. No live inference, tool execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -20,19 +20,52 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [Requirements](docs/specifications/requirements.md) | Functional and nonfunctional contracts |
 | [Interface contracts](docs/specifications/interfaces.md) | Provider, tool, integration and storage seams |
 | [Execution and state](docs/specifications/execution-state.md) | Outcomes, policy, ledger and recovery |
-| [Configuration](docs/specifications/configuration.md) | Proposed declarative configuration and extensions |
+| [Configuration](docs/specifications/configuration.md) | Versioned YAML configuration; proposed extensions |
 | [Threat model](docs/security/threat-model.md) | Trust boundaries, abuse cases and mitigations |
 | [Verification](docs/verification/test-strategy.md) | Acceptance evidence and test approach |
 | [M0 SDK compatibility](docs/verification/m0-sdk-compatibility.md) | Isolated compatibility experiment and evidence gates |
-| [M0 acceptance](docs/verification/m0-acceptance.md) | Exact-candidate evidence, proposed disposition and promotion gates |
+| [M0 acceptance](docs/verification/m0-acceptance.md) | Accepted foundation and final promotion evidence |
+| [M1 bootstrap](docs/verification/m1-bootstrap.md) | Initial package, lock and CI validation |
+| [M1 core contracts](docs/verification/m1-core-contracts.md) | Provider/transport boundaries and invariant checks |
+| [M1 configuration](docs/verification/m1-configuration.md) | Parser validation, dependency-lock preparation and remaining gates |
+| [M1 Ollama adapter](docs/verification/m1-ollama.md) | Initial provider implementation and mock contract checks |
+| [M1 registry](docs/verification/m1-registry.md) | Namespaced snapshots, aliases and explicit schema projection |
+| [M1 MCP transport](docs/verification/m1-mcp-transport.md) | Loopback SDK adapter and wire pagination fixtures |
+| [M1 engine](docs/verification/m1-engine.md) | Bounded synthetic read-only orchestration and composed SDK fixture |
+| [M1 CLI](docs/verification/m1-cli.md) | Offline validation/demo and explicit discovery |
+| [M1 verification](docs/verification/m1-final-gates.md) | Final verification gates and transport regressions |
+| [M1 acceptance](docs/verification/m1-acceptance.md) | Evidence, proposed exception and promotion gates |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
 | [Divebots profile](docs/integrations/divebots.md) | Reference integration requirements |
 | [Runtime landscape](docs/research/runtime-landscape.md) | Evidence-based framework comparison and compatibility spike plan |
-| [ADR 0002](docs/decisions/0002-runtime-selection.md) | Proposed build-vs-reuse decision |
+| [ADR 0002](docs/decisions/0002-runtime-selection.md) | Accepted build-vs-reuse decision |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
 
-No installation commands are provided until a runnable implementation exists. TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.
+## Developer bootstrap
+
+Use Python 3.12 and uv 0.10.0. M1.8b development tools are included in the reviewed and verified project lock. From the repository root:
+
+```sh
+uv sync --locked --no-install-project
+uv sync --locked --no-build-isolation
+uv run --locked --no-sync taklebox --version
+uv run --locked --no-sync taklebox --help
+```
+
+The M1.7 CLI supports:
+
+```sh
+uv run --locked --no-sync taklebox validate examples/agent.yaml
+uv run --locked --no-sync taklebox demo
+# Only against an operator-authorized local synthetic MCP fixture:
+uv run --locked --no-sync taklebox discover examples/agent.yaml --server fixture
+```
+
+Validation and the fixed in-memory demo are offline. Discovery requires a configured literal loopback endpoint and explicit server selection; the example does not start a server. Discovery exposes metadata only, not callable authority. No real inference or live tool execution command is enabled. Do not deploy or provide credentials. See [CLI verification](docs/verification/m1-cli.md) for limitations.
+
+## License
+ TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.

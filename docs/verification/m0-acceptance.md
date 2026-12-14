@@ -1,6 +1,6 @@
 # M0 acceptance report
 
-Date: 2026-12-14. Disposition: **recommended for maintainer acceptance with explicitly scoped M1 follow-ups**. No claim of completed promotion or production runtime. This report is a review candidate; the maintainer's merge of the acceptance PR constitutes approval of this disposition and its listed deferrals, subject to exact integration and promotion validation.
+Date: 2026-12-14. Disposition: **accepted and promoted with explicitly scoped M1 follow-ups**. Maintainer merged acceptance PR #4 and promotion PR #5; exact dev/main push checks passed. No production runtime claim.
 
 ## Evidence
 
@@ -23,7 +23,7 @@ Date: 2026-12-14. Disposition: **recommended for maintainer acceptance with expl
 | SDK probe S01-S08 | PASS within scope | Exact PR #3 run, application rejection, timeout, local policy and narrow synthetic secret canary |
 | S09 dependency audit/inventory | PASS within scope | Hash resolution, dependency consistency, metadata review, no known vulnerabilities reported |
 | S10 discovery | PASS single-page; multi-page NOT RUN | Cursor loop present; multi-page actual wire fixture not exercised |
-| Maintainer acceptance and exact post-integration CI | PENDING | This PR, then dev push run and promotion |
+| Maintainer acceptance and exact post-integration CI | PASS | PR #4, dev run 49385599277, PR #5, main run 49385865906 |
 | Production implementation/live integration | NOT RUN | Out of M0 scope |
 
 ## Proposed deferrals and residual risk
@@ -40,3 +40,10 @@ Date: 2026-12-14. Disposition: **recommended for maintainer acceptance with expl
 The acceptance PR adds push validation for dev and main using the existing probe (workflow trigger change only; probe and requirements unchanged). Review this PR, inspect its actual CI, and merge only if approving the scoped deferrals. Verify successful run on exact merged dev head. Open a maintainer-reviewed dev-to-main promotion PR, use a merge commit to preserve integration history, and verify exact main push checks. Do not delete dev. Capture run/commit references in a follow-up acceptance receipt when available. Do not claim M0 closed or start M1 before these gates succeed or an explicit approved exception. A docs-only acceptance record does not certify code not yet written.
 
 If checks fail, retain evidence, diagnose and fix on a focused branch. Rollback by reviewed revert PR, not force-push or changing repository protections. No deployment, live tool calls, licensing grants or new production dependencies are authorized by this acceptance.
+
+## Final promotion receipt (2026-12-14)
+
+- PR #4 tested candidate 4f0b0f869d69a009832be9b1d1869e902776ab25 passed run 49385248960. Maintainer merge approved scoped deferrals; integrated dev 638f5f2cbda31d2068b21844bfb64b708416466b passed [run 49385599277](https://github.com/ShadyLogic/TakleBox/actions/runs/49385599277), job 151995705092.
+- PR #5 merged with a merge commit; exact promoted main f5eb7a3ab4b5d33c13f1d2fe05c52c1d239e9602 passed [run 49385865906](https://github.com/ShadyLogic/TakleBox/actions/runs/49385865906), job 151996617268. Reviewed logs confirm mock S01-S08, S09 audit (no known vulnerabilities reported), S10 single-page discovery. Multi-page remains NOT RUN. No live model/production security claim.
+- dev was unexpectedly absent after promotion (API 422 and branch listing); restored at original 638f5f2cbda31d2068b21844bfb64b708416466b and verified. Automatic deletion suspected, not confirmed as root cause. Maintainer confirmed automatic head-branch deletion disabled after restoration. Ruleset enforcement remains NOT RUN. No integration history lost and main unchanged by restoration.
+- M0 closed; M1 follow-ups remain mandatory as documented. Receipt originally recorded on PR #5; this update preserves it in Git.

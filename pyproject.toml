@@ -1,0 +1,41 @@
+[project]
+name = "taklebox"
+version = "0.1.0.dev0"
+description = "Local-first, model-agnostic MCP agent harness"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["PyYAML==6.0.3", "ollama==0.6.5", "httpx==0.29.0", "mcp==2.3.0", "httpx2==2.18.1"]
+
+[dependency-groups]
+dev = [
+    "jsonschema==4.26.0",
+    "mypy==1.19.1",
+    "pip-audit==2.10.1",
+    "pytest==9.0.3",
+    "ruff==0.15.0",
+    "types-PyYAML==6.0.12.20261103",
+    "uv_build==0.10.0",
+    "uvicorn==0.57.0",
+]
+
+[project.scripts]
+taklebox = "taklebox.cli:main"
+
+[build-system]
+requires = ["uv_build==0.10.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
