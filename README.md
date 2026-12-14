@@ -46,12 +46,13 @@ TakleBox is not an inference engine, MCP protocol implementation, model training
 
 ## Developer bootstrap
 
-Use Python 3.12 and uv 0.10.0 for the initial package. From the repository root:
+Use Python 3.12 and uv 0.10.0. The M1.8b candidate moves development tools into the reviewed project lock. From the repository root after that lock is accepted:
 
 ```sh
-uv sync --locked
-uv run --locked taklebox --version
-uv run --locked taklebox --help
+uv sync --locked --no-install-project
+uv sync --locked --no-build-isolation
+uv run --locked --no-sync taklebox --version
+uv run --locked --no-sync taklebox --help
 ```
 
 The M1.7 CLI supports:
