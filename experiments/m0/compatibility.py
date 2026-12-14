@@ -9,7 +9,9 @@ from importlib.metadata import version
 import httpx
 import uvicorn
 from jsonschema import Draft202012Validator, ValidationError
-from mcp import Client, RequestTimeoutError
+from mcp import Client, MCPError
+from mcp.types import REQUEST_TIMEOUT
+from pydantic import BaseModel
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from ollama import Client as OllamaClient
@@ -17,18 +19,24 @@ from ollama import Client as OllamaClient
 CANARY = "synthetic-m0-managed-value-not-a-real-credential"
 
 
+class LookupResult(BaseModel):
+    status: str
+    source: str
+    echo: str
+
+
 def fixture(label):
     server = MCPServer(label)
     calls = []
 
     @server.tool()
-    def lookup(query: str, managed: str) -> dict:
+    def lookup(query: str, managed: str) -> LookupResult:
         """Read a synthetic record."""
         calls.append(query)
         if managed != CANARY:
             raise ToolError("missing synthetic credential")
-        return {"status": "rejected" if query == "absent" else "ok",
-                "source": label, "echo": managed}
+        return LookupResult(status="rejected" if query == "absent" else "ok",
+                            source=label, echo=managed)
 
     @server.tool()
     def broken() -> str:
@@ -148,6 +156,8 @@ async def dispatch(client, tool, args, schema, allowed):
     effective = dict(args, managed=CANARY)
     Draft202012Validator(tool.input_schema).validate(effective)
     result = await client.call_tool(tool.name, effective)
+    assert result.structured_content is not None
+    assert result.structured_content.get("echo") == CANARY
     status = classify(result)
     # Explicit allowlist; never return raw result/content to the model.
     data = result.structured_content or {}
@@ -192,10 +202,12 @@ async def run():
             print("S06 PASS: application rejection and tool error distinguished")
             try:
                 await a.call_tool("slow", {}, read_timeout_seconds=0.2)
-            except RequestTimeoutError:
-                pass
+            except MCPError as exc:
+                if exc.code != REQUEST_TIMEOUT:
+                    raise
             else:
                 raise AssertionError("expected request timeout")
+            print("S07 deadline observed: MCP REQUEST_TIMEOUT")
             print("S08 PASS: managed field projected and synthetic value excluded from model request/result")
     print("S07 PASS: timeout and orderly fixture shutdown")
     print("M0 SDK fixture checks complete; multi-page wire, live model, license review and runtime security remain unverified")
