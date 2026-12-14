@@ -7,10 +7,14 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from taklebox.config import ServerConfig
-from taklebox.core.contracts import Effect, FailureKind, JsonObject, OperationContext
+import httpx
+
+from taklebox.config import InferenceConfig, ServerConfig
+from taklebox.core.contracts import Effect, EvidenceLevel, FailureKind, JsonObject, OperationContext
+from taklebox.core.engine import FixtureGrant, StopReason, run_fixture
 from taklebox.core.ports import ToolTransport
 from taklebox.core.registry import ToolRegistry
+from taklebox.providers.ollama import OllamaProvider
 from taklebox.transports.mcp_http import MCPHTTPTransport, TransportFailure
 
 
@@ -194,3 +198,59 @@ class MCPHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fixture.cursors, [])
         with self.assertRaises(ValueError):
             MCPHTTPTransport(ServerConfig("remote", "https://example.invalid/mcp"))
+
+    async def test_bounded_engine_with_both_sdk_adapters(self) -> None:
+        transport = self.transport(allowed_calls=("lookup",))
+        await transport.connect(context())
+        try:
+            tools = await transport.discover(context())
+            registry = ToolRegistry.build(tools)
+            ref = tools[0].ref
+            alias = registry.project((ref,))[0].alias
+            chat_calls: list[dict[str, Any]] = []
+
+            async def reply(request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/api/show":
+                    return httpx.Response(200, json={"model_info": {}, "capabilities": ["tools"]})
+                body = json.loads(request.content)
+                chat_calls.append(body)
+                message: dict[str, object] = {"role": "assistant", "content": "fixture answer"}
+                if len(chat_calls) == 1:
+                    message["tool_calls"] = [
+                        {"function": {"name": alias, "arguments": {"query": "sample"}}}
+                    ]
+                else:
+                    self.assertEqual(body["messages"][-1]["role"], "tool")
+                    observed = json.loads(body["messages"][-1]["content"])
+                    self.assertEqual(observed["evidence"], "PROTOCOL")
+                    self.assertEqual(observed["data"], {"status": "ok"})
+                return httpx.Response(
+                    200,
+                    json={
+                        "model": "fixture-model",
+                        "created_at": "2026-12-14T00:00:00Z",
+                        "done": True,
+                        "done_reason": "stop",
+                        "message": message,
+                    },
+                )
+
+            provider = OllamaProvider(
+                InferenceConfig("ollama", "http://127.0.0.1:11434", "fixture-model"),
+                transport=httpx.MockTransport(reply),
+            )
+            report = await run_fixture(
+                provider,
+                transport,
+                registry,
+                (FixtureGrant(ref, ("status",)),),
+                "lookup sample",
+                context(),
+            )
+            self.assertEqual(report.stop, StopReason.COMPLETE)
+            self.assertEqual(report.dispatched, 1)
+            self.assertEqual(report.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
+            self.assertEqual(self.fixture.calls, ["lookup"])
+            self.assertEqual(len(chat_calls), 2)
+        finally:
+            await transport.close(context())
