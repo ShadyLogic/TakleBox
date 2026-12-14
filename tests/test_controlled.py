@@ -9,10 +9,17 @@ from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionStatus,
+    FinishReason,
     InferenceRequest,
     InferenceResult,
     JsonObject,
+    OperationContext,
+    ProviderCapabilities,
+    RawToolResult,
     TokenUsage,
+    ToolDescriptor,
+    ToolProposal,
+    ToolRef,
 )
 from taklebox.core.engine import (
     FixtureGrant,
@@ -30,8 +37,67 @@ from taklebox.core.policy import (
     PolicySnapshot,
     registry_digest,
 )
+from taklebox.core.registry import ToolRegistry
 
-from test_engine import REF, REGISTRY, Provider, Transport, context, proposal
+SCHEMA = JsonObject('{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}')
+REF = ToolRef("alpha", "lookup", SCHEMA.digest())
+REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
+
+
+def context() -> OperationContext:
+    return OperationContext("run", "controlled", asyncio.get_running_loop().time() + 5)
+
+
+def proposal() -> ToolProposal:
+    return ToolProposal("call-1", REGISTRY.entries[0].alias, JsonObject('{"query":"sample"}'))
+
+
+class Provider:
+    def __init__(self, proposals: tuple[ToolProposal, ...]) -> None:
+        self.proposals = proposals
+        self.requests: list[InferenceRequest] = []
+
+    async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
+        return ProviderCapabilities(True)
+
+    async def generate(self, request: InferenceRequest) -> InferenceResult:
+        self.requests.append(request)
+        index = len(self.requests) - 1
+        if index < len(self.proposals):
+            return InferenceResult(
+                request.context, FinishReason.TOOL_CALLS, proposals=(self.proposals[index],)
+            )
+        return InferenceResult(request.context, FinishReason.STOP, "unverified")
+
+
+class Transport:
+    def __init__(self) -> None:
+        self.mode = "normal"
+        self.calls: list[ToolRef] = []
+        self.arguments: list[JsonObject] = []
+
+    async def connect(self, context: OperationContext) -> None:
+        pass
+
+    async def discover(self, context: OperationContext) -> tuple[ToolDescriptor, ...]:
+        return (REGISTRY.entries[0].descriptor,)
+
+    async def close(self, context: OperationContext) -> None:
+        pass
+
+    async def call(
+        self, tool: ToolRef, arguments: JsonObject, context: OperationContext
+    ) -> RawToolResult:
+        self.calls.append(tool)
+        self.arguments.append(arguments)
+        if self.mode == "timeout":
+            await asyncio.sleep(10)
+        return RawToolResult(
+            context,
+            False,
+            structured=JsonObject('{"value":"sample","private":"synthetic-canary"}'),
+        )
+
 
 SCOPE = ActionScope(
     "operator",
@@ -75,6 +141,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transport.calls, [REF])
         self.assertEqual(len(self.reviews), 1)
         self.assertEqual(self.reviews[0].arguments, JsonObject('{"query":"prepared"}'))
+        self.assertEqual(self.transport.arguments, [self.reviews[0].arguments])
         self.assertEqual(report.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
         self.assertIsNone(report.outcomes[0].state_changed)
         self.assertNotIn("synthetic-canary", provider.requests[1].messages[-1].text)
