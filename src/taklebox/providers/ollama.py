@@ -5,7 +5,8 @@ import re
 from urllib.parse import urlsplit
 
 import httpx
-from ollama import AsyncClient, ChatResponse, Message as OllamaMessage, ResponseError, Tool
+from ollama import AsyncClient, ChatResponse, ResponseError, Tool
+from ollama import Message as OllamaMessage
 
 from taklebox.config import InferenceConfig
 from taklebox.core.contracts import (
@@ -95,9 +96,7 @@ def _messages(request: InferenceRequest) -> list[OllamaMessage]:
     return result
 
 
-def _normalize(
-    request: InferenceRequest, response: ChatResponse, budget: int
-) -> InferenceResult:
+def _normalize(request: InferenceRequest, response: ChatResponse, budget: int) -> InferenceResult:
     if response.done is not True or response.message.role != "assistant":
         raise ProviderFailure(FailureKind.MALFORMED)
     usage = TokenUsage(response.prompt_eval_count, response.eval_count)
@@ -110,9 +109,7 @@ def _normalize(
         raise ProviderFailure(FailureKind.MALFORMED)
     proposals: list[ToolProposal] = []
     allowed = {tool.alias for tool in request.tools}
-    previous = {
-        proposal.call_id for message in request.messages for proposal in message.proposals
-    }
+    previous = {proposal.call_id for message in request.messages for proposal in message.proposals}
     for index, call in enumerate(response.message.tool_calls or ()):
         alias = call.function.name
         call_id = f"{request.context.correlation_id}:{index}"

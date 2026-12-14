@@ -24,10 +24,10 @@ from taklebox.core.contracts import (
 from taklebox.core.ports import InferenceProvider
 from taklebox.providers.ollama import OllamaProvider, ProviderFailure
 
-CONFIG = InferenceConfig(
-    "ollama", "http://127.0.0.1:11434", "fixture-model", (("num_ctx", 4096),)
+CONFIG = InferenceConfig("ollama", "http://127.0.0.1:11434", "fixture-model", (("num_ctx", 4096),))
+SCHEMA = JsonObject(
+    '{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}'
 )
-SCHEMA = JsonObject('{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}')
 TOOL = ProjectedTool("alpha_lookup", ToolRef("alpha", "lookup", SCHEMA.digest()), SCHEMA)
 
 
@@ -40,9 +40,7 @@ def chat_response(
 ) -> httpx.Response:
     message: dict[str, object] = {"role": "assistant", "content": "fixture response"}
     if calls:
-        message["tool_calls"] = [
-            {"function": {"name": name, "arguments": {"query": "sample"}}}
-        ]
+        message["tool_calls"] = [{"function": {"name": name, "arguments": {"query": "sample"}}}]
     return httpx.Response(
         200,
         json={
