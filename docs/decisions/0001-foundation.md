@@ -10,7 +10,7 @@ Local Ollama experiments with Divebots showed tool selection, context exhaustion
 - Official MCP Python SDK, Streamable HTTP first; no custom MCP implementation. Ollama API adapter first; provider-independent contracts.
 - Pydantic for typed config/data, JSON Schema for tool validation, asyncio for I/O, SQLite for state/ledger and optional memory. Typer/Rich CLI if useful; keep dependencies minimal. YAML with safe loader. Pytest for tests. GitHub Actions for CI after implementation. OpenTelemetry optional, sanitized and off by default. Rootless container deployment later; PostgreSQL only when shared storage is justified.
 - Deterministic execution pipeline, declarative profiles and trusted extension hooks. Default deny, approvals, secret isolation and evidence levels. Separate runtime from ScopeWeaver.
-- Main-target PRs initially; adopt dev promotion only with maintainer approval.
+- Maintainer confirmed dev integration and main promotion workflow on 2026-12-14; see CONTRIBUTING.md. Enforcement and status-check gates still need verification.
 
 ## Alternatives
 Reuse an existing agent framework or MCP client rather than building orchestration from scratch; compare against requirements in runtime-landscape.md. Existing ollmcp is useful for exploratory visits but observed behavior motivates stronger state and validation boundaries; its extensibility has not been fully assessed. Consider a small library wrapping existing components instead of a standalone framework. PostgreSQL, GUI, distributed orchestration and custom protocol are deferred due to complexity.

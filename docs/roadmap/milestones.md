@@ -20,8 +20,8 @@ Status as of 2026-12-14: Phase 0 observations recorded; M0 documentation candida
 
 ## Current blockers and decisions
 - No runtime source, lockfile, CI or acceptance evidence yet.
-- Evaluate existing runtimes and SDK/provider compatibility before choosing build vs reuse.
-- License and branch protections need maintainer decision; do not alter repository settings implicitly.
+- Documentation-based runtime comparison completed; proposed SDK-based custom core in ADR 0002. Pinned dependency compatibility, mock experiment and maintainer decision remain open.
+- Maintainer confirmed branch workflow/settings; actual ruleset enforcement and future required CI checks remain unverified. License remains open; do not alter repository settings implicitly.
 - BLOCBIRD has RTX 2080 8 GiB VRAM and 16 GB installed RAM in last observed inventory; 32 GB upgrade pending at observation. Reverify before performance tests.
 - Phase 0 live integration is exploratory evidence only, not TakleBox acceptance. Persistent identity reclaim untested; exposed credentials must not be reused.
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
