@@ -1,5 +1,7 @@
 name: M0 SDK compatibility
 on:
+  push:
+    branches: [dev, main]
   pull_request:
     branches: [dev]
     paths:

@@ -1,6 +1,6 @@
 # Runtime landscape assessment
 
-Date: 2026-12-14. Status: documentation-based assessment completed; dependency lock, advisory review, version-pinned mock spike and maintainer approval NOT RUN. This is not a security or performance benchmark.
+Date: 2026-12-14. Status: documentation-based assessment and version-pinned mock spike completed; dependency audit reported no known vulnerabilities. Committed implementation lockfile and formal maintainer acceptance remain pending. This is not a security or performance benchmark.
 
 ## Evaluation method
 
@@ -33,9 +33,9 @@ MCP SDK 2.3.0 (published 2026-10-02) and Ollama client 0.6.5 (published 2026-12-
 | R14-R17 | Storage/OS primitives | Memory, isolation, concurrency, scheduling policy |
 | R19-R20 | pytest, uv, GitHub Actions | Controlled fixtures, evidence, audits and review |
 
-## M0 reproducible compatibility spike (NOT RUN)
+## M0 reproducible compatibility spike (PASS within scope)
 
-The candidate test and workflow are described in [M0 compatibility verification](../verification/m0-sdk-compatibility.md).
+The candidate test and workflow are described in [M0 compatibility verification](../verification/m0-sdk-compatibility.md); results and deferrals are in [M0 acceptance](../verification/m0-acceptance.md).
 
 Use isolated Python 3.12 environment with uv; resolve candidate dependencies, record exact versions and hashes, inspect dependency licenses/advisories. Use an SDK-compatible mock Streamable HTTP server bound to loopback and a fake Ollama HTTP response fixture (no live accounts or external writes). Demonstrate discovery/pagination as supported, duplicate names across two servers, one tool proposal normalized without execution, schema-validation rejection, one allowed read-only dispatch and response, domain-error-vs-transport-result handling, timeout/cancellation, and shutdown. Test that a denied proposal never calls transport and a synthetic managed secret never reaches model/logs. Record exact command, fixture version, output, environment and SHA. This spike is evidence for selection, not full M1-M4 implementation. If resolution or execution fails, record BLOCKED/FAIL and adjust ADR with evidence rather than weakening requirements. No live GPU test needed for M0.
 
