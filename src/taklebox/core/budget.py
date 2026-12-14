@@ -40,11 +40,7 @@ def _integer(value: int, low: int, high: int) -> bool:
 
 
 def _duration(value: float, low: float, high: float) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and low <= value <= high
-    )
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +146,7 @@ class RunBudget:
     def _fail(self, reason: BudgetStop) -> NoReturn:
         if self._stop is None:
             self._stop = reason
-        raise BudgetError(self._stop)
+        raise BudgetError(self._stop) from None
 
     def cancel(self) -> None:
         """Latch cancellation without refunding an in-flight reservation."""
