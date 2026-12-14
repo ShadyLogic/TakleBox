@@ -222,9 +222,10 @@ async def run_controlled(
             budget.record_error()
         except BudgetError:
             pass
-        return report(StopReason.INVALID if status == ExecutionStatus.INVALID else StopReason.DENIED)
+        stop = StopReason.INVALID if status == ExecutionStatus.INVALID else StopReason.DENIED
+        return report(stop)
 
-    def failed_dispatch() -> None:
+    def charge_error() -> None:
         try:
             budget.record_error()
         except BudgetError:
@@ -275,20 +276,25 @@ async def run_controlled(
                         )
                     )
             except TimeoutError:
+                charge_error()
                 return report(StopReason.TIMEOUT)
             except Exception:
+                charge_error()
                 return report(StopReason.PROVIDER)
             _check_cancellation()
             budget.finish_inference(result.usage)
             if result.context != inference:
+                charge_error()
                 return report(StopReason.PROVIDER)
             if result.finish == FinishReason.STOP:
                 budget.check_context(_size(result.text))
                 return report(StopReason.COMPLETE, result.text)
             if result.finish != FinishReason.TOOL_CALLS:
+                charge_error()
                 return report(StopReason.PROVIDER)
             budget.record_proposals(len(result.proposals))
             if len(result.proposals) != 1:
+                charge_error()
                 return report(StopReason.LIMIT)
             proposal = result.proposals[0]
             pending = operation(f"call:{turn}", budget.deadline)
@@ -328,11 +334,13 @@ async def run_controlled(
                         decision = await approve(action)
                     _check_cancellation()
                     if loop.time() >= review_deadline:
+                        charge_error()
                         return report(StopReason.TIMEOUT)
                     book.record_decision(
                         action, policy, registry, decision, ttl_seconds=approval_ttl
                     )
                 except TimeoutError:
+                    charge_error()
                     return report(StopReason.TIMEOUT)
                 except Exception:
                     return refusal(pending, ExecutionStatus.DENIED)
@@ -357,6 +365,7 @@ async def run_controlled(
             evidence = EvidenceLevel.NONE
             try:
                 async with asyncio.timeout_at(deadline):
+                    _check_cancellation()
                     raw = await target.transport.call(action.ref, action.arguments, call_context)
                 _check_cancellation()
                 if raw.context != call_context:
@@ -374,7 +383,7 @@ async def run_controlled(
                 )
                 raise
             except Exception as error:
-                failed_dispatch()
+                charge_error()
                 cause = (
                     FailureKind.TIMEOUT
                     if isinstance(error, TimeoutError)
@@ -386,10 +395,14 @@ async def run_controlled(
                 )
                 return report(StopReason.UNCERTAIN)
             outcomes.append(
-                ExecutionOutcome(call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None)
+                ExecutionOutcome(
+                    call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+                )
             )
             budget.record_success()
-            messages.extend((assistant, Message(Role.TOOL, rendered, tool_call_id=proposal.call_id)))
+            messages.extend(
+                (assistant, Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
+            )
     except BudgetError as error:
         return report(_budget_stop(error))
     except asyncio.CancelledError:
@@ -397,6 +410,7 @@ async def run_controlled(
         raise RunCancelled(report(StopReason.CANCELLED)) from None
     except Exception:
         # Trusted hook/context failure never grants fallback dispatch.
+        charge_error()
         return report(StopReason.DENIED)
 
 
