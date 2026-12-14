@@ -350,10 +350,7 @@ async def run_controlled(
             fresh_policy, fresh_registry = current()
             if fresh_policy.evaluate(action, fresh_registry) != verdict:
                 return refusal(pending, ExecutionStatus.DENIED)
-            if (
-                action.ref.server_id != target.server_id
-                or action.destination != target.destination
-            ):
+            if action.ref.server_id != target.server_id or action.destination != target.destination:
                 return refusal(pending, ExecutionStatus.DENIED)
             budget.check_dispatch()
             _check_cancellation()
