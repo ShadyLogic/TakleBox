@@ -62,7 +62,15 @@ jobs:
           python --version
           python -m pip install uv==0.10.0
           uv --version
-          uv lock --check
+          if ! uv lock --check; then
+            echo "Lockfile is stale; generate candidate for maintainer review."
+            uv lock
+            echo "BEGIN_TAKLEBOX_LOCK"
+            cat uv.lock
+            echo "END_TAKLEBOX_LOCK"
+            echo "::error::Generated lock must be reviewed and committed before tests can pass."
+            exit 1
+          fi
           uv sync --locked
           uv run --locked taklebox --version
       - name: Lint and format
@@ -70,13 +78,19 @@ jobs:
           uvx ruff@0.15.0 check src tests
           uvx ruff@0.15.0 format --check src tests
       - name: Type check
-        run: uvx mypy@1.19.1 src tests
-      - name: CLI smoke tests
+        run: uvx --with types-PyYAML==6.0.12.20261103 mypy@1.19.1 src tests
+      - name: Unit and contract tests
         run: uv run --locked --with pytest==9.0.2 python -m pytest -q
+      - name: Audit locked runtime dependencies
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/taklebox-runtime.txt"
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/taklebox-runtime.txt" --require-hashes --disable-pip
       - name: Build and verify installed wheel
         run: |
           uv build
           uv venv "$RUNNER_TEMP/taklebox-wheel" --python 3.12
+          uv pip sync --require-hashes --python "$RUNNER_TEMP/taklebox-wheel/bin/python" "$RUNNER_TEMP/taklebox-runtime.txt"
           uv pip install --python "$RUNNER_TEMP/taklebox-wheel/bin/python" --no-deps dist/*.whl
+          "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from pathlib import Path; from taklebox.config import load_config; assert load_config(Path('examples/agent.yaml')).version == 1"
           "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" --version
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -m taklebox --help

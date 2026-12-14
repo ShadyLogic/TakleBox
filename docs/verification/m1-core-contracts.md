@@ -1,6 +1,6 @@
 # M1.2 core contracts
 
-Status: candidate; local contract tests PASS, exact GitHub candidate CI pending. Requirement focus R01-R02; this slice supplies value contracts, not the runtime or authorization engine.
+Status: merged and verified on PR and exact integrated dev CI. Requirement focus R01-R02; this slice supplies value contracts, not the runtime or authorization engine.
 
 ## Decisions
 
@@ -19,3 +19,7 @@ Local isolated source workspace using Python 3.13.5 and pytest 9.0.2: compileall
 ## Follow-ups
 
 M1.3 validated configuration and explicit grants; M1.4 provider adapter with bounded request options and normalized errors; M1.5 generic transport/registry including multi-page wire tests; M1.6 bounded mock read-only orchestration; M1.7 CLI; M1.8 full lock and verification. M2+ implement policy, approvals, secret storage, context budgeting and ledger per roadmap. Do not expose live actions merely because ports exist.
+
+## M1.2 integration receipt (2026-12-14)
+
+Initial candidate 33e2694c08f7bc938a0d675c0b42d07156e6e209 failed Ruff formatting; validation expressions simplified without relaxing invariants. Final PR #7 head a3fa50577333591326d6fd409e636cad13c8d0f0 passed [run 49389550282](https://github.com/ShadyLogic/TakleBox/actions/runs/49389550282), including 11 tests and 21 subtests, Ruff, mypy, package and isolated SDK/audit jobs. Exact merged dev 4fea113d90ef99f54454333a6f8d240c540704b5 passed [run 49390020624](https://github.com/ShadyLogic/TakleBox/actions/runs/49390020624). M1.2 complete; no live execution or M1 acceptance claim.
