@@ -1,0 +1,40 @@
+# Execution, state and ledger
+
+Status: proposed. The runtime is authoritative about recorded observations, not omniscient about external effects.
+
+## Pipeline
+1. Reserve budget, resolve exact registered tool and snapshot version. Validate projected arguments; forbid managed secret fields.
+2. Apply trusted integration preparation and prerequisite checks. Validate nonsecret effective arguments and secret references; check final destination, effects and policy.
+3. Obtain single-use approval where required, binding effective action digest, server/tool/schema, state/config versions, secret reference versions and expiry. Show sanitized effective arguments. Any relevant change invalidates approval.
+4. Resolve scoped secrets just in time, validate final arguments, recheck policy and cancellation. Persist dispatch intent before sending; never dispatch if ledger unavailable.
+5. Execute with deadline. Distinguish protocol receipt from domain outcome; classify errors, extract credentials to secret store, sanitize and bound result.
+6. Atomically commit terminal event and verified state delta. If commit fails after dispatch, stop and reconcile on recovery. Deliver sanitized result to model, including authoritative status, error and evidence level.
+
+## Outcomes
+| Status | Semantics |
+| --- | --- |
+| SUCCESS | Verified application success when contract supplies evidence; generic protocol success is marked protocol-only and cannot assert domain effects |
+| REJECTED | Remote service definitively rejected action |
+| DENIED | Operator or policy refused action, no dispatch |
+| INVALID | Local schema/prerequisite invalid, no dispatch |
+| TIMEOUT | Deadline before dispatch or confirmed no effect; ambiguous post-dispatch timeout is UNKNOWN |
+| UNAVAILABLE | Dependency unavailable before dispatch or confirmed no execution |
+| UNKNOWN | Dispatch possible but effect not established; stop/reconcile, no blind retry |
+
+Use evidence level NONE, PROTOCOL or APPLICATION and state_changed true/false/null. Generic protocol-only success cannot advance domain state. Store underlying cause (including timeout) separately. A skipped approval is DENIED, not success. Do not count messages until confirmed by server. Read-only retries may be bounded with backoff and explicit idempotency classification; do not infer idempotency from model or server annotations alone.
+
+## Ledger
+Append events for PROPOSED, VALIDATED, APPROVAL_DECIDED, DISPATCH_INTENT, RESULT_CLASSIFIED and terminal COMMITTED/STOPPED. Include event ID, run/agent ID, UTC timestamp, sequence, action ID, server/tool, schema/config versions, sanitized argument digest, status/cause/evidence, source event references and state version. Never persist raw secrets or unredacted provider/tool payloads. For secret capture failures after dispatch, retain only sanitized evidence and stop for recovery.
+
+Example terminal event:
+```json
+{"version":1,"event_id":"evt-1042","run_id":"run-002","agent_id":"honest-coward","tool":"divebots/divebots_get_engraved","status":"REJECTED","error_code":"NEED_THREE_LINES","evidence":"APPLICATION","state_changed":false}
+```
+
+## Recovery and context
+On crash after dispatch intent without terminal result, mark UNKNOWN and reconcile using approved read-only checks or human review. SQLite transaction commits terminal result and state together; secret storage may be separate, so use references, explicit pending capture and fail closed on missing secret. Do not imply exactly-once remote execution. Persist state separately from conversational history; replay reducers on sanitized recorded results, never reexecute real calls.
+
+Allocate context to system policy, identity, relevant schemas, verified state, recent paired turns, retrieved memory and external data. Reserve generation headroom; use provider accounting or conservative estimates. Bound large responses by bytes/events, keep error/status and provenance; do not silently truncate credentials before extraction or discard required evidence. If mandatory context does not fit, stop with diagnostic rather than sending an oversized request. Reports cite ledger event IDs, distinguish observed actions from creative narration, and disclose UNKNOWN outcomes.
+
+## Limits
+Run budgets include attempted and dispatched calls, consecutive errors, elapsed wall time, token estimate, result bytes and rate limits; cancellations stop new dispatches and reconcile in-flight actions. Exceeding limits must never implicitly authorize cleanup writes. Operator may approve bounded continuation under policy.
