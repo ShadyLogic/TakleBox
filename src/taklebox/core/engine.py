@@ -337,7 +337,11 @@ async def run_controlled(
                         charge_error()
                         return report(StopReason.TIMEOUT)
                     book.record_decision(
-                        action, policy, registry, decision, ttl_seconds=approval_ttl
+                        action,
+                        policy,
+                        registry,
+                        decision,
+                        ttl_seconds=approval_ttl,
                     )
                 except TimeoutError:
                     charge_error()
@@ -375,31 +379,35 @@ async def run_controlled(
             except asyncio.CancelledError:
                 outcomes.append(
                     ExecutionOutcome(
-                        call_context, ExecutionStatus.UNKNOWN, evidence, None, FailureKind.CANCELLED
+                        call_context,
+                        ExecutionStatus.UNKNOWN,
+                        evidence,
+                        None,
+                        FailureKind.CANCELLED,
                     )
                 )
                 raise
             except Exception as error:
                 charge_error()
-                cause = (
-                    FailureKind.TIMEOUT
-                    if isinstance(error, TimeoutError)
-                    or isinstance(error, BudgetError) and error.reason == BudgetStop.DEADLINE
-                    else None
-                )
+                timed_out = isinstance(error, TimeoutError)
+                if isinstance(error, BudgetError) and error.reason == BudgetStop.DEADLINE:
+                    timed_out = True
+                cause = FailureKind.TIMEOUT if timed_out else None
                 outcomes.append(
                     ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None, cause)
                 )
                 return report(StopReason.UNCERTAIN)
             outcomes.append(
                 ExecutionOutcome(
-                    call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+                    call_context,
+                    ExecutionStatus.SUCCESS,
+                    EvidenceLevel.PROTOCOL,
+                    None,
                 )
             )
             budget.record_success()
-            messages.extend(
-                (assistant, Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
-            )
+            messages.append(assistant)
+            messages.append(Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
     except BudgetError as error:
         return report(_budget_stop(error))
     except asyncio.CancelledError:
