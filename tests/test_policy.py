@@ -59,15 +59,11 @@ class PolicyTests(unittest.TestCase):
             entry.alias for entry in REGISTRY.entries if entry.descriptor.ref == OTHER
         )
         with self.assertRaises(PolicyError):
-            policy.prepare(
-                REGISTRY, replace(PROPOSAL, alias=other_alias), DESTINATION, "action-2"
-            )
+            policy.prepare(REGISTRY, replace(PROPOSAL, alias=other_alias), DESTINATION, "action-2")
         with self.assertRaises(PolicyError):
             policy.prepare(REGISTRY, PROPOSAL, "synthetic-beta", "action-2")
         with self.assertRaises(PolicyError):
-            policy.prepare(
-                REGISTRY, replace(PROPOSAL, alias="missing"), DESTINATION, "action-2"
-            )
+            policy.prepare(REGISTRY, replace(PROPOSAL, alias="missing"), DESTINATION, "action-2")
 
     def test_effect_is_local_and_sensitive_effects_require_approval(self) -> None:
         for effect in ActionEffect:
