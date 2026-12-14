@@ -231,4 +231,3 @@ class MCPHTTPTransport:
         self._snapshot = ()
         self._connected = False
         self._deadline(context)
-}
