@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Resolve candidate dependencies
+        id: resolve
         run: |
           python --version
           python -m pip install uv
@@ -44,5 +45,6 @@ jobs:
         run: |
           sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" NO_PROXY=127.0.0.1,localhost "$3" "$4"' _ "$(id -un)" "$HOME" "$RUNNER_TEMP/m0-venv/bin/python" "$GITHUB_WORKSPACE/experiments/m0/compatibility.py"
       - name: Audit resolved dependencies
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         run: |
-          uvx pip-audit -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip --no-deps
+          uvx pip-audit -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip
