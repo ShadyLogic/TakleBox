@@ -1,9 +1,12 @@
-"""Bounded M1 fixture loop; no durable ledger, live authorization or credentials."""
+"""Single bounded synthetic execution path; no live authorization or credentials."""
 
 import asyncio
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
+from taklebox.core.approval import ApprovalBook, ApprovalCheck, OperatorDecision
+from taklebox.core.budget import BudgetError, BudgetLimits, BudgetStop, BudgetUsage, RunBudget
 from taklebox.core.contracts import (
     Effect,
     EvidenceLevel,
@@ -16,12 +19,23 @@ from taklebox.core.contracts import (
     JsonValue,
     Message,
     OperationContext,
+    ProjectedTool,
     RawToolResult,
     Role,
     ToolRef,
 )
+from taklebox.core.policy import (
+    ActionEffect,
+    ActionScope,
+    Decision,
+    EffectiveAction,
+    PolicyError,
+    PolicyGrant,
+    PolicySnapshot,
+    registry_digest,
+)
 from taklebox.core.ports import InferenceProvider, ToolTransport
-from taklebox.core.registry import ToolRegistry
+from taklebox.core.registry import RegistryError, ToolRegistry
 from taklebox.core.validation import validate_arguments
 
 
@@ -33,6 +47,7 @@ class StopReason(StrEnum):
     PROVIDER = "provider"
     TIMEOUT = "timeout"
     UNCERTAIN = "uncertain"
+    CANCELLED = "cancelled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +60,8 @@ class FixtureGrant:
 
 @dataclass(frozen=True, slots=True)
 class RunLimits:
+    """Compatibility limits for the M1 fixture API."""
+
     max_calls: int = 8
     max_tokens: int = 1024
     request_timeout: float = 15
@@ -63,6 +80,7 @@ class RunLimits:
 
 
 _DEFAULT_LIMITS = RunLimits()
+_CONTROLLED_LIMITS = BudgetLimits()
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,24 +89,334 @@ class RunReport:
     outcomes: tuple[ExecutionOutcome, ...]
     dispatched: int
     final_text: str = field(default="", repr=False)
+    budget: BudgetUsage | None = None
+
+
+class RunCancelled(asyncio.CancelledError):
+    """Cancellation still propagates, with only in-memory synthetic evidence."""
+
+    def __init__(self, report: RunReport) -> None:
+        self.report = report
+        super().__init__("synthetic run cancelled")
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureTarget:
+    """One operator-bound synthetic transport; not a network authorization token."""
+
+    server_id: str
+    destination: str = field(repr=False)
+    transport: ToolTransport = field(repr=False)
+    result_fields: tuple[FixtureGrant, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.server_id.strip() or not self.destination.strip():
+            raise ValueError("invalid fixture target")
+        refs = {entry.ref for entry in self.result_fields}
+        if len(refs) != len(self.result_fields) or any(
+            ref.server_id != self.server_id for ref in refs
+        ):
+            raise ValueError("invalid fixture result selection")
+
+
+type CurrentPolicy = Callable[[], tuple[PolicySnapshot, ToolRegistry]]
+type Approver = Callable[[EffectiveAction], Awaitable[OperatorDecision]]
+type PrepareArguments = Callable[[EffectiveAction], JsonObject]
+type InputBound = Callable[[int], int | None]
 
 
 def _size(value: str) -> int:
     return len(value.encode("utf-8"))
 
 
-def _render(raw: RawToolResult, grant: FixtureGrant) -> str:
-    # Never forward raw content blocks or unselected structured fields.
+def _context_size(messages: list[Message], tools: tuple[ProjectedTool, ...]) -> int:
+    # Canonical synthetic context representation, not a real provider tokenizer.
+    history: list[JsonValue] = [
+        {
+            "role": message.role.value,
+            "text": message.text,
+            "tool_call_id": message.tool_call_id,
+            "proposals": [
+                {
+                    "id": item.call_id,
+                    "alias": item.alias,
+                    "arguments": item.arguments.to_mapping(),
+                }
+                for item in message.proposals
+            ],
+        }
+        for message in messages
+    ]
+    schemas: list[JsonValue] = [
+        {"alias": tool.alias, "schema": tool.schema.to_mapping(), "description": tool.description}
+        for tool in tools
+    ]
+    return len(JsonObject.from_mapping({"messages": history, "tools": schemas}).text)
+
+
+def fixture_input_bound(context_bytes: int) -> int:
+    """Conservative synthetic accounting only; not validated for a real model."""
+    return context_bytes + 256
+
+
+def _render(raw: RawToolResult, fields: tuple[str, ...]) -> str:
     selected: dict[str, JsonValue] = {}
     if raw.structured is not None:
         data = raw.structured.to_mapping()
-        for key in grant.result_fields:
+        for key in fields:
             value = data.get(key)
             if key in data and not isinstance(value, (dict, list)):
                 selected[key] = value
     return JsonObject.from_mapping(
         {"status": "SUCCESS", "evidence": "PROTOCOL", "state_changed": None, "data": selected}
     ).text
+
+
+def _check_cancellation() -> None:
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
+def _budget_stop(error: BudgetError) -> StopReason:
+    if error.reason == BudgetStop.DEADLINE:
+        return StopReason.TIMEOUT
+    if error.reason == BudgetStop.CANCELLED:
+        return StopReason.CANCELLED
+    return StopReason.LIMIT
+
+
+async def run_controlled(
+    provider: InferenceProvider,
+    target: FixtureTarget,
+    current: CurrentPolicy,
+    objective: str,
+    context: OperationContext,
+    limits: BudgetLimits = _CONTROLLED_LIMITS,
+    *,
+    input_bound: InputBound,
+    approver_id: str = "fixture-operator",
+    approve: Approver | None = None,
+    prepare_arguments: PrepareArguments | None = None,
+    approval_ttl: float = 30,
+) -> RunReport:
+    """Compose policy, approval and resource guards for operator-owned fixtures only."""
+    loop = asyncio.get_running_loop()
+    try:
+        budget = RunBudget(context.deadline, limits, clock=loop.time)
+    except BudgetError as error:
+        return RunReport(_budget_stop(error), (), 0)
+    book = ApprovalBook(context.run_id, approver_id, clock=loop.time)
+    outcomes: list[ExecutionOutcome] = []
+    messages = [Message(Role.USER, objective)]
+    seen: set[str] = set()
+    selections = {entry.ref: entry.result_fields for entry in target.result_fields}
+
+    def report(stop: StopReason, text: str = "") -> RunReport:
+        usage = budget.usage()
+        return RunReport(stop, tuple(outcomes), usage.dispatches, text, usage)
+
+    def refusal(operation: OperationContext, status: ExecutionStatus) -> RunReport:
+        outcomes.append(ExecutionOutcome(operation, status, EvidenceLevel.NONE, False))
+        try:
+            budget.record_error()
+        except BudgetError:
+            pass
+        stop = StopReason.INVALID if status == ExecutionStatus.INVALID else StopReason.DENIED
+        return report(stop)
+
+    def charge_error() -> None:
+        try:
+            budget.record_error()
+        except BudgetError:
+            pass
+
+    def operation(label: str, deadline: float) -> OperationContext:
+        return OperationContext(context.run_id, f"{context.correlation_id}:{label}", deadline)
+
+    try:
+        while True:
+            _check_cancellation()
+            budget.check()
+            try:
+                policy, registry = current()
+                if (
+                    policy.scope.run_id != context.run_id
+                    or policy.scope.snapshot_digest != registry_digest(registry)
+                ):
+                    return report(StopReason.DENIED)
+                refs = tuple(
+                    grant.ref
+                    for grant in policy.grants
+                    if grant.ref.server_id == target.server_id
+                    and grant.destination == target.destination
+                    and grant.effect != ActionEffect.DESTRUCTIVE
+                )
+                projected = registry.project(refs)
+            except (PolicyError, RegistryError):
+                return report(StopReason.DENIED)
+            exposed = {tool.alias: tool for tool in projected}
+            size = _context_size(messages, projected)
+            budget.check_context(size)
+            deadline = budget.reserve_inference(
+                context_bytes=size,
+                input_token_bound=input_bound(size),
+                output_tokens=limits.max_output_tokens,
+            )
+            turn = budget.usage().turns
+            inference = operation(f"inference:{turn}", deadline)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    result = await provider.generate(
+                        InferenceRequest(
+                            inference,
+                            tuple(messages),
+                            projected,
+                            token_budget=limits.max_output_tokens,
+                        )
+                    )
+            except TimeoutError:
+                charge_error()
+                return report(StopReason.TIMEOUT)
+            except Exception:
+                charge_error()
+                return report(StopReason.PROVIDER)
+            _check_cancellation()
+            budget.finish_inference(result.usage)
+            if result.context != inference:
+                charge_error()
+                return report(StopReason.PROVIDER)
+            if result.finish == FinishReason.STOP:
+                budget.check_context(_size(result.text))
+                return report(StopReason.COMPLETE, result.text)
+            if result.finish != FinishReason.TOOL_CALLS:
+                charge_error()
+                return report(StopReason.PROVIDER)
+            budget.record_proposals(len(result.proposals))
+            if len(result.proposals) != 1:
+                charge_error()
+                return report(StopReason.LIMIT)
+            proposal = result.proposals[0]
+            pending = operation(f"call:{turn}", budget.deadline)
+            tool = exposed.get(proposal.alias)
+            if tool is None:
+                return refusal(pending, ExecutionStatus.DENIED)
+            if proposal.call_id in seen or not validate_arguments(proposal.arguments, tool.schema):
+                return refusal(pending, ExecutionStatus.INVALID)
+            seen.add(proposal.call_id)
+            descriptor = registry.resolve(tool.alias)
+            if not validate_arguments(proposal.arguments, descriptor.effective_schema):
+                return refusal(pending, ExecutionStatus.INVALID)
+            try:
+                action = policy.prepare(registry, proposal, target.destination, f"action:{turn}")
+                if prepare_arguments is not None:
+                    arguments = prepare_arguments(action)
+                    if not isinstance(arguments, JsonObject):
+                        return refusal(pending, ExecutionStatus.INVALID)
+                    action = replace(action, arguments=arguments)
+                if not validate_arguments(action.arguments, descriptor.effective_schema):
+                    return refusal(pending, ExecutionStatus.INVALID)
+                verdict = policy.evaluate(action, registry)
+            except (PolicyError, RegistryError):
+                return refusal(pending, ExecutionStatus.DENIED)
+            if verdict.decision == Decision.DENY:
+                return refusal(pending, ExecutionStatus.DENIED)
+            assistant = Message(Role.ASSISTANT, result.text, (proposal,))
+            budget.check_context(_context_size([*messages, assistant], projected))
+            budget.check_dispatch()
+            _check_cancellation()
+            if verdict.decision == Decision.APPROVAL_REQUIRED:
+                if approve is None:
+                    return refusal(pending, ExecutionStatus.DENIED)
+                review_deadline = min(budget.deadline, loop.time() + limits.request_timeout)
+                try:
+                    async with asyncio.timeout_at(review_deadline):
+                        decision = await approve(action)
+                    _check_cancellation()
+                    if loop.time() >= review_deadline:
+                        charge_error()
+                        return report(StopReason.TIMEOUT)
+                    book.record_decision(
+                        action,
+                        policy,
+                        registry,
+                        decision,
+                        ttl_seconds=approval_ttl,
+                    )
+                except TimeoutError:
+                    charge_error()
+                    return report(StopReason.TIMEOUT)
+                except Exception:
+                    return refusal(pending, ExecutionStatus.DENIED)
+
+            # The trusted caller provides the current policy again after any await.
+            # No await between freshness/approval checks and the transport invocation.
+            fresh_policy, fresh_registry = current()
+            if fresh_policy.evaluate(action, fresh_registry) != verdict:
+                return refusal(pending, ExecutionStatus.DENIED)
+            if action.ref.server_id != target.server_id or action.destination != target.destination:
+                return refusal(pending, ExecutionStatus.DENIED)
+            budget.check_dispatch()
+            _check_cancellation()
+            if verdict.decision == Decision.APPROVAL_REQUIRED:
+                if book.consume(action, fresh_policy, fresh_registry) != ApprovalCheck.APPROVED:
+                    return refusal(pending, ExecutionStatus.DENIED)
+            deadline = budget.reserve_dispatch()
+            call_context = operation(f"call:{turn}", deadline)
+            evidence = EvidenceLevel.NONE
+            try:
+                async with asyncio.timeout_at(deadline):
+                    _check_cancellation()
+                    raw = await target.transport.call(action.ref, action.arguments, call_context)
+                _check_cancellation()
+                if raw.context != call_context:
+                    raise ValueError("invalid tool correlation")
+                evidence = EvidenceLevel.PROTOCOL
+                if raw.is_error:
+                    raise ValueError("unverified tool effect")
+                rendered = _render(raw, selections.get(action.ref, ()))
+                budget.finish_dispatch(_size(rendered))
+            except asyncio.CancelledError:
+                outcomes.append(
+                    ExecutionOutcome(
+                        call_context,
+                        ExecutionStatus.UNKNOWN,
+                        evidence,
+                        None,
+                        FailureKind.CANCELLED,
+                    )
+                )
+                raise
+            except Exception as error:
+                charge_error()
+                timed_out = isinstance(error, TimeoutError)
+                if isinstance(error, BudgetError) and error.reason == BudgetStop.DEADLINE:
+                    timed_out = True
+                cause = FailureKind.TIMEOUT if timed_out else None
+                outcomes.append(
+                    ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None, cause)
+                )
+                return report(StopReason.UNCERTAIN)
+            outcomes.append(
+                ExecutionOutcome(
+                    call_context,
+                    ExecutionStatus.SUCCESS,
+                    EvidenceLevel.PROTOCOL,
+                    None,
+                )
+            )
+            budget.record_success()
+            messages.append(assistant)
+            messages.append(Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
+    except BudgetError as error:
+        return report(_budget_stop(error))
+    except asyncio.CancelledError:
+        budget.cancel()
+        raise RunCancelled(report(StopReason.CANCELLED)) from None
+    except Exception:
+        # Trusted hook/context failure never grants fallback dispatch.
+        charge_error()
+        return report(StopReason.DENIED)
 
 
 async def run_fixture(
@@ -100,113 +428,49 @@ async def run_fixture(
     context: OperationContext,
     limits: RunLimits = _DEFAULT_LIMITS,
 ) -> RunReport:
-    """Run against a trusted, already connected synthetic fixture only."""
+    """M1 compatibility entry point; delegates to the single controlled fixture path."""
     approved = {grant.ref: grant for grant in grants}
-    if len(approved) != len(grants) or len({ref.server_id for ref in approved}) > 1:
+    servers = {ref.server_id for ref in approved}
+    if len(approved) != len(grants) or len(servers) > 1:
         raise ValueError("duplicate or cross-server fixture grant")
-    projected = registry.project(tuple(approved))
-    exposed = {tool.alias: tool for tool in projected}
-    for projected_tool in projected:
-        if registry.resolve(projected_tool.alias).effect in (Effect.MUTATION, Effect.DESTRUCTIVE):
+    for projected in registry.project(tuple(approved)):
+        if registry.resolve(projected.alias).effect in (Effect.MUTATION, Effect.DESTRUCTIVE):
             raise ValueError("non-read-only fixture grant")
-
-    messages = [Message(Role.USER, objective)]
-    outcomes: list[ExecutionOutcome] = []
-    dispatched = 0
-    history_bytes = _size(objective)
-    schema_bytes = sum(_size(tool.schema.text) + _size(tool.description) for tool in projected)
-    seen: set[str] = set()
-    loop = asyncio.get_running_loop()
-
-    def report(stop: StopReason, text: str = "") -> RunReport:
-        return RunReport(stop, tuple(outcomes), dispatched, text)
-
-    def operation(label: str) -> OperationContext:
-        deadline = min(context.deadline, loop.time() + limits.request_timeout)
-        return OperationContext(context.run_id, f"{context.correlation_id}:{label}", deadline)
-
-    for turn in range(limits.max_calls + 1):
-        if loop.time() >= context.deadline:
-            return report(StopReason.TIMEOUT)
-        if history_bytes + schema_bytes > limits.max_context_bytes:
-            return report(StopReason.LIMIT)
-        inference = operation(f"inference:{turn}")
-        try:
-            async with asyncio.timeout_at(inference.deadline):
-                result = await provider.generate(
-                    InferenceRequest(
-                        inference, tuple(messages), projected, token_budget=limits.max_tokens
-                    )
-                )
-        except TimeoutError:
-            return report(StopReason.TIMEOUT)
-        except Exception:
-            return report(StopReason.PROVIDER)
-        if result.context != inference or loop.time() >= inference.deadline:
-            return report(StopReason.PROVIDER)
-        if result.usage is not None and result.usage.output_tokens is not None:
-            if result.usage.output_tokens > limits.max_tokens:
-                return report(StopReason.LIMIT)
-        if result.finish == FinishReason.STOP:
-            if _size(result.text) > limits.max_context_bytes:
-                return report(StopReason.LIMIT)
-            return report(StopReason.COMPLETE, result.text)
-        if result.finish != FinishReason.TOOL_CALLS:
-            return report(StopReason.PROVIDER)
-        # M1 accepts one proposal per generation and stops on the first error.
-        if len(result.proposals) != 1 or dispatched >= limits.max_calls:
-            return report(StopReason.LIMIT)
-        proposal = result.proposals[0]
-        call_context = operation(f"call:{turn}")
-        tool = exposed.get(proposal.alias)
-        if tool is None:
-            outcomes.append(
-                ExecutionOutcome(call_context, ExecutionStatus.DENIED, EvidenceLevel.NONE, False)
-            )
-            return report(StopReason.DENIED)
-        descriptor = registry.resolve(tool.alias)
-        if (
-            proposal.call_id in seen
-            or not validate_arguments(proposal.arguments, tool.schema)
-            or not validate_arguments(proposal.arguments, descriptor.effective_schema)
-        ):
-            outcomes.append(
-                ExecutionOutcome(call_context, ExecutionStatus.INVALID, EvidenceLevel.NONE, False)
-            )
-            return report(StopReason.INVALID)
-        addition = _size(result.text) + _size(proposal.arguments.text) + _size(proposal.alias)
-        if history_bytes + schema_bytes + addition > limits.max_context_bytes:
-            return report(StopReason.LIMIT)
-        if loop.time() >= call_context.deadline:
-            return report(StopReason.TIMEOUT)
-        seen.add(proposal.call_id)
-        dispatched += 1
-        evidence = EvidenceLevel.NONE
-        try:
-            async with asyncio.timeout_at(call_context.deadline):
-                raw = await transport.call(tool.ref, proposal.arguments, call_context)
-            if raw.context != call_context or loop.time() >= call_context.deadline:
-                raise ValueError("invalid or late tool response")
-            evidence = EvidenceLevel.PROTOCOL
-            if raw.is_error:
-                raise ValueError("tool error does not establish no effect")
-            rendered = _render(raw, approved[tool.ref])
-            if _size(rendered) > limits.max_result_bytes:
-                raise ValueError("rendered result exceeds budget")
-        except Exception as exc:
-            cause = FailureKind.TIMEOUT if isinstance(exc, TimeoutError) else None
-            outcomes.append(
-                ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None, cause)
-            )
-            return report(StopReason.UNCERTAIN)
-        outcomes.append(
-            ExecutionOutcome(call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None)
-        )
-        messages.extend(
-            (
-                Message(Role.ASSISTANT, result.text, (proposal,)),
-                Message(Role.TOOL, rendered, tool_call_id=proposal.call_id),
-            )
-        )
-        history_bytes += addition + _size(rendered)
-    return report(StopReason.LIMIT)
+    server = next(iter(servers), "fixture")
+    target = FixtureTarget(server, "synthetic-fixture", transport, grants)
+    scope = ActionScope(
+        "fixture-operator",
+        "fixture-agent",
+        context.run_id,
+        registry_digest(registry),
+        "fixture-config-v1",
+        "fixture-policy-v1",
+        "fixture-integration-v1",
+        "fixture-state-v1",
+    )
+    policy = PolicySnapshot(
+        scope,
+        tuple(
+            PolicyGrant(ref, target.destination, ActionEffect.READ_ONLY, True) for ref in approved
+        ),
+    )
+    controlled_limits = BudgetLimits(
+        max_turns=limits.max_calls + 1,
+        max_proposals=limits.max_calls,
+        max_dispatches=limits.max_calls,
+        max_total_tokens=1048576,
+        max_output_tokens=limits.max_tokens,
+        max_context_bytes=limits.max_context_bytes,
+        max_result_bytes=limits.max_result_bytes,
+        request_timeout=max(0.001, limits.request_timeout),
+        min_dispatch_interval=0.001,
+    )
+    return await run_controlled(
+        provider,
+        target,
+        lambda: (policy, registry),
+        objective,
+        context,
+        controlled_limits,
+        input_bound=fixture_input_bound,
+    )

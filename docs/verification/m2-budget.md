@@ -1,6 +1,6 @@
 # M2.4 run-owned execution budgets
 
-Status: candidate. R06 partial implementation; exact candidate and integration CI NOT RUN at authoring.
+Status: merged and verified via PR #23. R06 partial implementation; corrected candidate and integration CI PASS.
 
 Baseline PR #22 head 0ffb01abdb5823654be50eaec656ce7ca6813a9d passed [CI 49407579202](https://github.com/ShadyLogic/TakleBox/actions/runs/49407579202); integrated dev 66558e45607204ffbec9c6b06896ab49b010d262 passed [CI 49407727462](https://github.com/ShadyLogic/TakleBox/actions/runs/49407727462). Both jobs passed; zero file differences.
 
@@ -18,13 +18,13 @@ M2.5 must compose these guards with policy and approval in one synthetic executo
 
 ## Verification
 
-| Gate | Expected evidence | Status at authoring |
+| Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Cumulative reservation | Exact limits, missing/low usage, invalid usage and absent input bounds | NOT RUN |
-| Proposal and error accounting | Denied/over-limit proposals, no reusable dispatch allowance, error threshold/reset | NOT RUN |
-| Dispatch guards | Rate spacing, attempt limit, failed in-flight dispatch terminal | NOT RUN |
-| Time and cancellation | Absolute run and operation deadlines, invalid clocks, sticky cancellation | NOT RUN |
-| Byte and sequence limits | Context/result caps, overlapping operations, invalid limits | NOT RUN |
-| Regression | Both existing locked CI jobs and unchanged fixture behavior | NOT RUN |
+| Cumulative reservation | Exact limits, missing/low usage, invalid usage and absent input bounds | PASS |
+| Proposal and error accounting | Denied/over-limit proposals, no reusable dispatch allowance, error threshold/reset | PASS |
+| Dispatch guards | Rate spacing, attempt limit, failed in-flight dispatch terminal | PASS |
+| Time and cancellation | Absolute run and operation deadlines, invalid clocks, sticky cancellation | PASS |
+| Byte and sequence limits | Context/result caps, overlapping operations, invalid limits | PASS |
+| Regression | Both existing locked CI jobs and unchanged fixture behavior | PASS |
 
-Use existing GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0 and committed lock. Record exact candidate and integrated SHA/run evidence. No dependencies or workflow changes. Next M2.5 controlled synthetic execution composition, followed by M2.6 security verification and acceptance.
+Use existing GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0 and committed lock. Final receipt: initial PR #23 head 637ae15e9ba350602c96ca6c1bdb12b2c87e3519 [CI 49408331635](https://github.com/ShadyLogic/TakleBox/actions/runs/49408331635) FAIL (Ruff B008 only; 90 tests and 197 subtests PASS). Corrected head a2b005119f8f71ca7ae886c9dcd8545d5a56b3c4 [CI 49408880157](https://github.com/ShadyLogic/TakleBox/actions/runs/49408880157) PASS; integrated dev 9c35f6418f48ee914bb2dde41d3a15fcd7367237 [CI 49409027329](https://github.com/ShadyLogic/TakleBox/actions/runs/49409027329) PASS. Both jobs passed; zero file differences. B008 fixed using immutable module-level default limits; no gate weakened. No dependencies or workflow changes. Next M2.5 controlled synthetic execution composition, followed by M2.6 security verification and acceptance.
