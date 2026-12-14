@@ -22,6 +22,7 @@ from taklebox.core.contracts import (
 )
 from taklebox.core.ports import InferenceProvider, ToolTransport
 from taklebox.core.registry import ToolRegistry
+from taklebox.core.validation import validate_arguments
 
 
 class StopReason(StrEnum):
@@ -70,37 +71,6 @@ class RunReport:
     outcomes: tuple[ExecutionOutcome, ...]
     dispatched: int
     final_text: str = field(default="", repr=False)
-
-
-def _matches(value: JsonValue, kind: JsonValue) -> bool:
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    return False
-
-
-def _valid(args: JsonObject, schema: JsonObject) -> bool:
-    # Registry projection already rejects unsupported schema constraints.
-    data = schema.to_mapping()
-    properties = data.get("properties")
-    required = data.get("required", [])
-    values = args.to_mapping()
-    if not isinstance(properties, dict) or not isinstance(required, list):
-        return False
-    if set(values) - set(properties) or any(
-        not isinstance(name, str) or name not in values for name in required
-    ):
-        return False
-    for name, value in values.items():
-        spec = properties[name]
-        if not isinstance(spec, dict) or not _matches(value, spec.get("type")):
-            return False
-    return True
 
 
 def _size(value: str) -> int:
@@ -197,8 +167,8 @@ async def run_fixture(
         descriptor = registry.resolve(tool.alias)
         if (
             proposal.call_id in seen
-            or not _valid(proposal.arguments, tool.schema)
-            or not _valid(proposal.arguments, descriptor.effective_schema)
+            or not validate_arguments(proposal.arguments, tool.schema)
+            or not validate_arguments(proposal.arguments, descriptor.effective_schema)
         ):
             outcomes.append(
                 ExecutionOutcome(call_context, ExecutionStatus.INVALID, EvidenceLevel.NONE, False)
