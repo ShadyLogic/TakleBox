@@ -1,6 +1,6 @@
 # M2.2 immutable actions and trusted policy
 
-Status: candidate. R04 partial implementation; R05 action identity foundation. Exact candidate CI and integration NOT RUN at authoring.
+Status: merged and verified via PR #21. R04 partial implementation; R05 action identity foundation. Exact candidate and integration CI PASS.
 
 Baseline PR #20 head 7c2c6f8a2acb61169f77a1c53e678d5a05f2dae2 passed [CI 49406260637](https://github.com/ShadyLogic/TakleBox/actions/runs/49406260637); integrated dev 0f927a08a482ddb2174b36c76b8c9de1e0b1bd9e passed [CI 49406422171](https://github.com/ShadyLogic/TakleBox/actions/runs/49406422171). Both jobs passed; zero file differences.
 
@@ -14,13 +14,13 @@ prepare resolves an alias and validates projected and effective arguments separa
 
 ## Verification
 
-| Gate | Expected evidence | Status at authoring |
+| Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Default deny | Empty grants, wrong server/tool/alias/destination; no advisory authority | NOT RUN |
-| Trusted effects | Explicit read bypass only; all other permitted effects require approval; destructive denial; forged classification denied | NOT RUN |
-| Freshness | Changed actor/agent/run/config/state/policy/integration, grant contents, schema or registry metadata deny | NOT RUN |
-| Action identity | Canonical equivalent arguments hash equally; changes alter digest; frozen value objects | NOT RUN |
-| Validation | Invalid proposals and altered effective arguments rejected | NOT RUN |
-| Regression | Existing locked SDK and package checks | NOT RUN |
+| Default deny | Empty grants, wrong server/tool/alias/destination; no advisory authority | PASS |
+| Trusted effects | Explicit read bypass only; all other permitted effects require approval; destructive denial; forged classification denied | PASS |
+| Freshness | Changed actor/agent/run/config/state/policy/integration, grant contents, schema or registry metadata deny | PASS |
+| Action identity | Canonical equivalent arguments hash equally; changes alter digest; frozen value objects | PASS |
+| Validation | Invalid proposals and altered effective arguments rejected | PASS |
+| Regression | Existing locked SDK and package checks | PASS |
 
-Run exact candidate CI and integrated CI before advancing; record full SHA, run IDs and actual results. GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock; no dependency changes. No real services, credential handling, external writes, approval consumption, durable state or security claims. Next M2.3 approval binding and verification.
+Final receipt: PR #21 head 7b2c976f07c9acf90af452ae96847b3584872cc0 [CI 49406994233](https://github.com/ShadyLogic/TakleBox/actions/runs/49406994233) PASS; integrated dev f460edee588d8f0064f83c266e4ac3d01aa50066 [CI 49407140777](https://github.com/ShadyLogic/TakleBox/actions/runs/49407140777) PASS. Both jobs completed successfully; zero file differences. GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock; no dependency changes. No real services, credential handling, external writes, approval consumption, durable state or security claims. Next M2.3 approval binding and verification.
