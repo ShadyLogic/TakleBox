@@ -89,9 +89,8 @@ class ToolRef:
     def __post_init__(self) -> None:
         _nonempty(self.server_id, "server ID")
         _nonempty(self.name, "tool name")
-        if len(self.schema_digest) != 64 or any(
-            char not in "0123456789abcdef" for char in self.schema_digest
-        ):
+        valid_hex = all(char in "0123456789abcdef" for char in self.schema_digest)
+        if len(self.schema_digest) != 64 or not valid_hex:
             raise ValueError("invalid SHA-256 schema digest")
 
 
@@ -283,11 +282,12 @@ class ExecutionOutcome:
         if self.status in (ExecutionStatus.DENIED, ExecutionStatus.INVALID):
             if self.evidence != EvidenceLevel.NONE or self.state_changed is not False:
                 raise ValueError("local refusal cannot claim remote evidence or state change")
-        if self.status in (
+        definitive_failure = self.status in (
             ExecutionStatus.REJECTED,
             ExecutionStatus.TIMEOUT,
             ExecutionStatus.UNAVAILABLE,
-        ) and self.state_changed is not False:
+        )
+        if definitive_failure and self.state_changed is not False:
             raise ValueError("definitive failure requires confirmed no effect")
         if self.status == ExecutionStatus.REJECTED and self.evidence == EvidenceLevel.NONE:
             raise ValueError("remote rejection requires evidence")
