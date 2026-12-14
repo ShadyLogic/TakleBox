@@ -64,9 +64,12 @@ def _shape(schema: JsonObject) -> tuple[JsonMapping, list[JsonValue]]:
 def project_flat_schema(schema: JsonObject) -> JsonObject:
     """Return provider-facing shape; retain the original effective schema separately."""
     properties, required = _shape(schema)
-    return JsonObject.from_mapping(
+    projected = JsonObject.from_mapping(
         {"type": "object", "properties": properties, "required": required}
     )
+    if not _bounded_size(projected, MAX_SCHEMA_BYTES):
+        raise SchemaError("projected schema exceeds byte limit")
+    return projected
 
 
 def _matches(value: JsonValue, kind: JsonValue) -> bool:
