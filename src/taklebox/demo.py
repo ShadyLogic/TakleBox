@@ -50,9 +50,7 @@ class _DemoTransport:
         ):
             raise RuntimeError("unexpected fixture call")
         self.calls += 1
-        return RawToolResult(
-            context, False, structured=JsonObject('{"value":"synthetic record"}')
-        )
+        return RawToolResult(context, False, structured=JsonObject('{"value":"synthetic record"}'))
 
     async def close(self, context: OperationContext) -> None:
         self.connected = False
@@ -67,15 +65,11 @@ class _DemoProvider:
             proposal = ToolProposal(
                 "demo-read", request.tools[0].alias, JsonObject('{"query":"sample"}')
             )
-            return InferenceResult(
-                request.context, FinishReason.TOOL_CALLS, proposals=(proposal,)
-            )
+            return InferenceResult(request.context, FinishReason.TOOL_CALLS, proposals=(proposal,))
         observed = JsonObject(request.messages[-1].text).to_mapping()
         if observed.get("data") != {"value": "synthetic record"}:
             raise RuntimeError("unexpected fixture result")
-        return InferenceResult(
-            request.context, FinishReason.STOP, "Synthetic record received."
-        )
+        return InferenceResult(request.context, FinishReason.STOP, "Synthetic record received.")
 
 
 async def run_demo() -> dict[str, object]:
