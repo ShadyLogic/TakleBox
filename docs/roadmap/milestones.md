@@ -1,6 +1,6 @@
 # Roadmap and acceptance gates
 
-Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verification/m0-acceptance.md); M1.1 merged and verified; M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter candidate in review. M2-M12 NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
+Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verification/m0-acceptance.md); M1.1 merged and verified; M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry candidate in review. M2-M12 NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
 
 | Milestone | Deliverables and exit criteria | Requirements |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verific
 | M12 Evaluation | Repeatable comparisons with controlled fixtures, transparent metrics, limitations and reproducibility | R19 |
 
 ## Current blockers and decisions
-- M0 exact integrated dev and promoted main checks passed. M1.1 package bootstrap passed exact dev CI. M1.2 passed exact integrated dev CI. M1.3 introduces bounded YAML parsing, typed config, endpoint restrictions and explicit grant definitions. M1.3 passed exact dev CI. M1.4 adds a loopback-only inference adapter; its expanded dependency lock must be generated and committed before merge. Full SDK/development lock and tool execution remain pending.
+- M0 exact integrated dev and promoted main checks passed. M1.1 package bootstrap passed exact dev CI. M1.2 passed exact integrated dev CI. M1.3 introduces bounded YAML parsing, typed config, endpoint restrictions and explicit grant definitions. M1.3 passed exact dev CI. M1.4 passed exact dev CI with locked Ollama/HTTPX dependencies. M1.5a adds a dependency-free namespaced registry; M1.5b SDK transport/pagination follows. Full SDK/development lock and tool execution remain pending.
 - Documentation-based runtime comparison and version-pinned mock experiment completed; SDK-based custom core in ADR 0002 accepted. Multi-page wire tests, production lockfile and enforcement verification carried to M1 with explicit maintainer approval; no live-provider or production security claims.
 - Maintainer confirmed branch workflow/settings; actual ruleset enforcement and future required CI checks remain unverified. Maintainer decided no project license on 2026-12-14; preserve third-party obligations. Do not alter repository settings implicitly.
 - BLOCBIRD has RTX 2080 8 GiB VRAM and 16 GB installed RAM in last observed inventory; 32 GB upgrade pending at observation. Reverify before performance tests.
@@ -27,4 +27,4 @@ Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verific
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-Complete M1.4 lock generation and mock provider tests, then implement the MCP adapter and registry, bounded read-only fixture execution and CLI. Finish reviewed runtime/development lock, pagination tests, branch protection and required-check setup before M1 exit. Prefer a minimal vertical slice over scaffolding all future components.
+Verify M1.5a registry, then implement M1.5b MCP transport and wire pagination, bounded read-only fixture execution and CLI. Finish reviewed runtime/development lock, pagination tests, branch protection and required-check setup before M1 exit. Prefer a minimal vertical slice over scaffolding all future components.
