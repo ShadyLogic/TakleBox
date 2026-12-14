@@ -1,10 +1,10 @@
 # ADR 0003: M2 controlled execution
 
-Date: 2026-12-14. Status: proposed for maintainer review. Implementation and M2 acceptance NOT RUN. M1 is accepted and promoted; see [receipt](../verification/m1-acceptance.md). This decision applies to synthetic execution only.
+Date: 2026-12-14. Status: accepted by maintainer merge of PR #19 on 2026-12-14; M2.1 candidate in review, M2 acceptance NOT RUN. M1 is accepted and promoted; see [receipt](../verification/m1-acceptance.md). This decision applies to synthetic execution only.
 
 ## Context and decision
 
-R03-R06 require a trusted, deterministic execution boundary between a provider proposal and a transport call. The current core/engine.py is fixture-only: its private _valid checks flat primitives after registry projection, FixtureGrant is a trusted fixture selector, RunLimits bounds calls and per-generation output but not cumulative token use or rate, and run_fixture stops on the first error. Neither config.Grant nor ToolDescriptor.effect/advisory annotations grants authority. Extend the existing core in small tested increments, not a second competing agent framework. Preserve provider/transport ports, exact ToolRef, canonical JsonObject and v1 contracts unless a reviewed compatibility change is necessary. Do not add runtime dependencies or alter the lock by default.
+R03-R06 require a trusted, deterministic execution boundary between a provider proposal and a transport call. At M1 closure core/engine.py was fixture-only: its private _valid checked flat primitives after registry projection, FixtureGrant is a trusted fixture selector, RunLimits bounds calls and per-generation output but not cumulative token use or rate, and run_fixture stops on the first error. Neither config.Grant nor ToolDescriptor.effect/advisory annotations grants authority. Extend the existing core in small tested increments, not a second competing agent framework. Preserve provider/transport ports, exact ToolRef, canonical JsonObject and v1 contracts unless a reviewed compatibility change is necessary. Do not add runtime dependencies or alter the lock by default.
 
 Alternatives considered: extending fixture logic without separate policy/approval contracts makes bypass and accounting difficult to test; adopting a full agent framework adds a second authority boundary and dependencies inconsistent with ADR 0002. Prefer pure, independently testable validation, policy, approval and budget components composed by one executor. No service-specific branches, dynamic plugin loading, new live CLI run command or automatic configuration-to-execution path.
 
@@ -35,4 +35,4 @@ R03: unsupported schema and malformed arguments, separate projected/effective co
 
 ## Non-goals / residual risks
 
-Real model/service execution, credential storage/injection, durable approval/intent and crash recovery, ledger/state commits, broad JSON Schema semantics, full inbound preparse guards, production isolation, concurrent agents and scheduling are outside M2. In-process components and hooks remain trusted code, not a sandbox. Operator-reported GitHub Free governance exception remains applicable. M2 implementation begins only after maintainer review of this plan; no dependency changes proposed.
+Real model/service execution, credential storage/injection, durable approval/intent and crash recovery, ledger/state commits, broad JSON Schema semantics, full inbound preparse guards, production isolation, concurrent agents and scheduling are outside M2. In-process components and hooks remain trusted code, not a sandbox. Operator-reported GitHub Free governance exception remains applicable. Maintainer approved this plan via PR #19; no dependency changes proposed.
