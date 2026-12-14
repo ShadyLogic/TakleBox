@@ -1,12 +1,9 @@
-name: M0 SDK compatibility
+name: TakleBox CI
 on:
   push:
     branches: [dev, main]
   pull_request:
     branches: [dev]
-    paths:
-      - '.github/workflows/m0-compatibility.yml'
-      - 'experiments/m0/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,17 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
       - name: Resolve candidate dependencies
         id: resolve
         run: |
           python --version
-          python -m pip install uv
+          python -m pip install uv==0.13.15
           uv --version
           uv pip compile --generate-hashes experiments/m0/requirements.in -o "$RUNNER_TEMP/m0-resolved.txt"
           cat "$RUNNER_TEMP/m0-resolved.txt"
@@ -49,4 +46,37 @@ jobs:
       - name: Audit resolved dependencies
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         run: |
-          uvx pip-audit -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip
+  package-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Verify locked project and install
+        run: |
+          python --version
+          python -m pip install uv==0.10.0
+          uv --version
+          uv lock --check
+          uv sync --locked
+          uv run --locked taklebox --version
+      - name: Lint and format
+        run: |
+          uvx ruff@0.15.0 check src tests
+          uvx ruff@0.15.0 format --check src tests
+      - name: Type check
+        run: uvx mypy@1.19.1 src tests
+      - name: CLI smoke tests
+        run: uv run --locked --with pytest==9.0.2 python -m pytest -q
+      - name: Build and verify installed wheel
+        run: |
+          uv build
+          uv venv "$RUNNER_TEMP/taklebox-wheel" --python 3.12
+          uv pip install --python "$RUNNER_TEMP/taklebox-wheel/bin/python" --no-deps dist/*.whl
+          "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" --version
+          "$RUNNER_TEMP/taklebox-wheel/bin/python" -m taklebox --help
