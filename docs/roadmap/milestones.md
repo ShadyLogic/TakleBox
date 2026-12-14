@@ -1,6 +1,6 @@
 # Roadmap and acceptance gates
 
-Status as of 2026-12-14: Phase 0 recorded; M0 compatibility probe passed and merged; [formal acceptance review](../verification/m0-acceptance.md) pending. All implementation milestones NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
+Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verification/m0-acceptance.md); M1 bootstrap in progress. M2-M12 NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
 
 | Milestone | Deliverables and exit criteria | Requirements |
 | --- | --- | --- |
@@ -19,12 +19,12 @@ Status as of 2026-12-14: Phase 0 recorded; M0 compatibility probe passed and mer
 | M12 Evaluation | Repeatable comparisons with controlled fixtures, transparent metrics, limitations and reproducibility | R19 |
 
 ## Current blockers and decisions
-- No production runtime source or committed implementation lockfile yet. M0 probe CI passed on PR #3; exact integrated and promotion commit checks remain pending.
-- Documentation-based runtime comparison and version-pinned mock experiment completed; SDK-based custom core in ADR 0002 recommended for acceptance. Multi-page wire tests, production lockfile and enforcement verification carried to M1 with explicit maintainer approval; no live-provider or production security claims.
+- M0 exact integrated dev and promoted main checks passed. M1.1 candidate introduces a package, CLI help/version and generated dependency-free uv.lock; full SDK/development dependency lock and runtime implementation remain pending.
+- Documentation-based runtime comparison and version-pinned mock experiment completed; SDK-based custom core in ADR 0002 accepted. Multi-page wire tests, production lockfile and enforcement verification carried to M1 with explicit maintainer approval; no live-provider or production security claims.
 - Maintainer confirmed branch workflow/settings; actual ruleset enforcement and future required CI checks remain unverified. Maintainer decided no project license on 2026-12-14; preserve third-party obligations. Do not alter repository settings implicitly.
 - BLOCBIRD has RTX 2080 8 GiB VRAM and 16 GB installed RAM in last observed inventory; 32 GB upgrade pending at observation. Reverify before performance tests.
 - Phase 0 live integration is exploratory evidence only, not TakleBox acceptance. Persistent identity reclaim untested; exposed credentials must not be reused.
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-Review the M0 acceptance report and proposed deferrals, merge its PR only with maintainer approval, verify CI on exact dev, then promote dev to main via a reviewed merge-commit PR and verify exact main. Only then create a focused M1 implementation PR. Prefer a minimal vertical slice over scaffolding all future components.
+Review M1.1 bootstrap and CI evidence, then implement core contracts, validated configuration, provider and MCP adapters, bounded read-only fixture execution and CLI. Finish reviewed runtime/development lock, pagination tests, branch protection and required-check setup before M1 exit. Prefer a minimal vertical slice over scaffolding all future components.
