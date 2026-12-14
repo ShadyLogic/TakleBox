@@ -1,6 +1,6 @@
 # M1.8 final verification gates
 
-Status: implementation verification complete; acceptance proposed, pending maintainer approval and promotion. No live inference or real service execution is authorized by this milestone.
+Status: implementation verification complete; M1 accepted and promoted. See [final acceptance receipt](m1-acceptance.md). No live inference or real service execution is authorized by this milestone.
 
 ## Gate register
 
@@ -10,9 +10,9 @@ Status: implementation verification complete; acceptance proposed, pending maint
 | M1.8a transport edge cases | PASS | Exact integrated dev bf0c55b0, run 49401341980; actual loopback regression tests passed |
 | Runtime dependency lock | PASS | M1.5b checksum-verified 36-entry lock, hash-checked install and audits; subsequent CI green |
 | M1.8b development dependencies | PASS | Reviewed 73-entry lock; patched pytest 9.0.3; exact integrated dev ba0744c6 passed run 49402936524 |
-| Repository protection and required checks | BLOCKED | Maintainer clarified private GitHub Free, no rulesets; proposed procedural-control exception requires approval |
-| Promotion CI configuration | PASS | Exact integrated dev b5805b52 passed run 49403498920; main-target execution NOT RUN until promotion |
-| Final M1 acceptance | NOT RUN | [Proposed acceptance](m1-acceptance.md); approval, exact acceptance CI and promotion pending |
+| Repository protection and required checks | BLOCKED | Maintainer clarified private GitHub Free, no rulesets; procedural-control exception E-M1-01 approved; enforcement remains blocked |
+| Promotion CI configuration | PASS | Exact integrated dev b5805b52 passed run 49403498920; main-target execution PASS at PR #18 |
+| Final M1 acceptance | PASS | [Final acceptance and promotion receipt](m1-acceptance.md); exact dev/main CI and maintainer approval verified |
 
 ## M1.8a scope
 
@@ -43,3 +43,7 @@ Candidate extends pull_request target branches from dev to dev and main, preserv
 ## M1.8c integration receipt and governance clarification (2026-12-14)
 
 PR #16 head 206f99c27bd0467e51fcf8467cb085df52238f45 passed [run 49403221938](https://github.com/ShadyLogic/TakleBox/actions/runs/49403221938). Exact integrated dev b5805b52a7ec0b5ec1884c0953199e2d894454e4 passed [run 49403498920](https://github.com/ShadyLogic/TakleBox/actions/runs/49403498920); no file differences. Both jobs passed, 55 tests and 78 subtests, lint, strict types, audits, wheel and offline demo. Maintainer clarified GitHub Free/private repository, no rulesets. This supersedes the earlier assumptions about configured rules; the previous checklist is historical and cannot be enforced under the current plan. No settings were changed. Proposed exception and compensating controls are in m1-acceptance.md; enforcement remains BLOCKED, actual main-target CI NOT RUN, acceptance awaits maintainer decision.
+
+## Final closure
+
+Historical pending gates above resolved by PRs #17 and #18; see [final acceptance receipt](m1-acceptance.md). Platform enforcement remains BLOCKED with E-M1-01 approved. Actual main-target CI and exact main push PASS; dev preserved.
