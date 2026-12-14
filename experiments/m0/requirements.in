@@ -1,4 +1,5 @@
-# Candidate versions, not a production lock.
+# Historical M0 candidate versions, not a production lock.
+# M1.8b CI uses the reviewed project uv.lock instead of resolving this file.
 mcp==2.3.0
 ollama==0.6.5
 jsonschema>=4.23,<5
