@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1 package bootstrap merged; provider-independent core contracts in review. No inference, tool execution, production security guarantees or deployment are implemented yet.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration candidate in review. No inference, tool execution, production security guarantees or deployment are implemented yet.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -20,13 +20,14 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [Requirements](docs/specifications/requirements.md) | Functional and nonfunctional contracts |
 | [Interface contracts](docs/specifications/interfaces.md) | Provider, tool, integration and storage seams |
 | [Execution and state](docs/specifications/execution-state.md) | Outcomes, policy, ledger and recovery |
-| [Configuration](docs/specifications/configuration.md) | Proposed declarative configuration and extensions |
+| [Configuration](docs/specifications/configuration.md) | Versioned YAML configuration; proposed extensions |
 | [Threat model](docs/security/threat-model.md) | Trust boundaries, abuse cases and mitigations |
 | [Verification](docs/verification/test-strategy.md) | Acceptance evidence and test approach |
 | [M0 SDK compatibility](docs/verification/m0-sdk-compatibility.md) | Isolated compatibility experiment and evidence gates |
 | [M0 acceptance](docs/verification/m0-acceptance.md) | Accepted foundation and final promotion evidence |
 | [M1 bootstrap](docs/verification/m1-bootstrap.md) | Initial package, lock and CI validation |
 | [M1 core contracts](docs/verification/m1-core-contracts.md) | Provider/transport boundaries and invariant checks |
+| [M1 configuration](docs/verification/m1-configuration.md) | Parser validation, dependency-lock preparation and remaining gates |
 | [Roadmap](docs/roadmap/milestones.md) | Milestones, gates and project status |
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
@@ -47,7 +48,7 @@ uv run --locked taklebox --version
 uv run --locked taklebox --help
 ```
 
-Only version/help are implemented. All other commands are rejected. This is not an agent runtime yet; do not deploy or provide real credentials. See [M1 bootstrap](docs/verification/m1-bootstrap.md) for development checks and limitations.
+Only CLI version/help are implemented. M1.3 adds a configuration API and [synthetic example](examples/agent.yaml), not a running agent or validate CLI yet. All other commands are rejected. This is not an agent runtime yet; do not deploy or provide real credentials. See [M1 bootstrap](docs/verification/m1-bootstrap.md) for development checks and limitations.
 
 ## License
  TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.
