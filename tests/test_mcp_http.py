@@ -74,9 +74,7 @@ class Fixture:
                     self.send_response(400)
                     self.end_headers()
                     return
-                data = json.dumps(
-                    {"jsonrpc": "2.0", "id": body["id"], "result": result}
-                ).encode()
+                data = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
