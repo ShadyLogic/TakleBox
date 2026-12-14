@@ -246,7 +246,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
                     "lookup",
                     context(),
                     limits,
-                    input_bound=lambda _: bound,
+                    input_bound=lambda _, bound=bound: bound,
                     approve=self.approve,
                 )
                 self.assertEqual(report.stop, StopReason.LIMIT)
