@@ -115,7 +115,21 @@ def project(schema):
     return projected
 
 
+def ollama_fixture_schema(schema):
+    # This probe supports one flat string argument. The SDK's tool model
+    # does not preserve every JSON Schema keyword. Never replace the
+    # authoritative local schema with the provider-facing representation.
+    assert schema["type"] == "object"
+    assert schema["required"] == ["query"]
+    assert set(schema["properties"]) == {"query"}
+    assert schema["properties"]["query"]["type"] == "string"
+    assert schema["additionalProperties"] is False
+    return {"type": "object", "required": ["query"],
+            "properties": {"query": {"type": "string"}}}
+
+
 def propose(schema):
+    wire_schema = ollama_fixture_schema(schema)
     requests = []
 
     def reply(request):
@@ -123,7 +137,12 @@ def propose(schema):
         assert request.url.path == "/api/chat"
         assert CANARY.encode() not in request.content
         body = json.loads(request.content)
-        assert body["tools"][0]["function"]["parameters"] == schema
+        assert len(body["tools"]) == 1
+        function = body["tools"][0]["function"]
+        assert function["name"] == "alpha_lookup"
+        assert function["parameters"] == wire_schema, (
+            "unexpected provider schema", function["parameters"])
+        assert "managed" not in function["parameters"]["properties"]
         requests.append(body)
         return httpx.Response(200, json={
             "model": "fixture",
@@ -139,7 +158,7 @@ def propose(schema):
     response = client.chat(model="fixture", messages=[{"role": "user", "content": "Find sample"}],
                            tools=[{"type": "function", "function": {
                                "name": "alpha_lookup", "description": "Synthetic lookup",
-                               "parameters": schema}}], stream=False)
+                               "parameters": wire_schema}}], stream=False)
     assert len(requests) == 1
     calls = response.message.tool_calls
     assert calls is not None and len(calls) == 1
@@ -183,8 +202,10 @@ async def run():
             name, args = propose(schema)
             assert name == "alpha_lookup" and args == {"query": "sample"}
             assert a_calls == [] and b_calls == []
-            print("S03 PASS: proposal did not dispatch")
+            print("S03 PASS: exact provider schema and proposal; local validation schema retained")
             assert (await dispatch(client, tool, {"query": 9}, schema, True))[0] == "INVALID"
+            assert (await dispatch(client, tool, {}, schema, True))[0] == "INVALID"
+            assert (await dispatch(client, tool, {"query": "sample", "unexpected": True}, schema, True))[0] == "INVALID"
             assert (await dispatch(client, tool, {"query": "sample", "managed": "fake"}, schema, True))[0] == "INVALID"
             assert (await dispatch(client, tool, args, schema, False))[0] == "DENIED"
             assert a_calls == [] and b_calls == []
