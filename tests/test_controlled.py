@@ -39,7 +39,9 @@ from taklebox.core.policy import (
 )
 from taklebox.core.registry import ToolRegistry
 
-SCHEMA = JsonObject('{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}')
+SCHEMA = JsonObject(
+    '{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}'
+)
 REF = ToolRef("alpha", "lookup", SCHEMA.digest())
 REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
 
