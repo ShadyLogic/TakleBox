@@ -1,6 +1,6 @@
 # M1.3 configuration candidate
 
-Status: local parser preflight PASS; exact candidate dependency lock and CI pending. M1.3 is not complete until the generated lock is reviewed, committed and both CI jobs pass.
+Status: merged and verified on PR and integrated dev CI.
 
 ## Scope
 
@@ -17,3 +17,7 @@ Local preflight in Python 3.13.5 / installed PyYAML 6.0.3 / pytest 9.0.2: 9 conf
 ## Next gates
 
 Commit the reviewed generated lock, verify CI on the new head, review and merge, verify exact integrated dev. M1.4 Ollama adapter follows. No live tools or credentials.
+
+## M1.3 integration receipt (2026-12-14)
+
+Initial head 934890360fb9adf7ae0a42a1ca98ad3cb4c0166e produced an expected lock-check failure in run 49390891572. Generated PyYAML 6.0.3 lock (39 artifact hashes) committed as 8ef5ae6be26f4d7c3309d5621386f7351606fb9e. [PR CI 49391095264](https://github.com/ShadyLogic/TakleBox/actions/runs/49391095264) and exact integrated dev 87832fcb052580ff5b7e33d9abb0ff54da7c7c17 [run 49391220955](https://github.com/ShadyLogic/TakleBox/actions/runs/49391220955) both passed: 20 tests, 48 subtests, strict typing, formatting, runtime and SDK audits (no known vulnerabilities reported), wheel build/install. PyYAML 6.0.3 metadata identifies MIT license (https://pypi.org/project/PyYAML/6.0.3/); preserve dependency notices. No independent full redistribution audit. M1.3 complete.

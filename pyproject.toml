@@ -4,7 +4,7 @@ version = "0.1.0.dev0"
 description = "Local-first, model-agnostic MCP agent harness"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["PyYAML==6.0.3"]
+dependencies = ["PyYAML==6.0.3", "ollama==0.6.5", "httpx==0.29.0"]
 
 [project.scripts]
 taklebox = "taklebox.cli:main"

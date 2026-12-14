@@ -10,6 +10,8 @@ class InferenceProvider:
 ```
 Request: ordered role messages, projected tool schemas, generation options, token budget. Result: text, ordered tool proposals (call ID, provider alias, JSON args), finish reason, usage if available, typed error. Incomplete or errored generations cannot carry actionable proposals. Runtime-owned call IDs must be unique within a request history. Provider aliases are untrusted and resolved by a future registry; collisions are rejected in the request. Distinguish unsupported tool calling, truncation, timeout, transport and malformed output. Provider adapters do not execute proposals. Preserve ordering and tool call/result pairing; initially serialize calls even if provider emits multiple.
 
+M1.4 implements an initial Ollama adapter behind this port. It accepts only literal loopback origins, queries model-reported tools capability before tool-enabled generation, converts explicitly reduced flat object schemas, pairs tool results by historical call ID, uses caller deadline and token ceiling, propagates cancellation, and rejects malformed or unsupported results. No direct dispatch. Capability queries can raise a sanitized typed provider failure; generation returns a typed failure result. See [adapter verification](../verification/m1-ollama.md). Provider context window is the configured num_ctx, not independently measured capacity.
+
 ## MCP transport and registry
 ```python
 class ToolTransport:
