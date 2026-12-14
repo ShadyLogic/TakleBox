@@ -1,6 +1,6 @@
 # M1.8 final verification gates
 
-Status: in progress; acceptance NOT RUN. No live inference or real service execution is authorized by this milestone.
+Status: implementation verification complete; acceptance proposed, pending maintainer approval and promotion. No live inference or real service execution is authorized by this milestone.
 
 ## Gate register
 
@@ -10,8 +10,9 @@ Status: in progress; acceptance NOT RUN. No live inference or real service execu
 | M1.8a transport edge cases | PASS | Exact integrated dev bf0c55b0, run 49401341980; actual loopback regression tests passed |
 | Runtime dependency lock | PASS | M1.5b checksum-verified 36-entry lock, hash-checked install and audits; subsequent CI green |
 | M1.8b development dependencies | PASS | Reviewed 73-entry lock; patched pytest 9.0.3; exact integrated dev ba0744c6 passed run 49402936524 |
-| Repository protection and required checks | BLOCKED | Connector exposes no ruleset or branch-protection read endpoint; maintainer must inspect settings and authorize any changes. Do not test protections destructively |
-| Final M1 acceptance | NOT RUN | Exact final candidate and integrated dev evidence plus maintainer approval; promote via reviewed merge-commit PR only |
+| Repository protection and required checks | BLOCKED | Maintainer clarified private GitHub Free, no rulesets; proposed procedural-control exception requires approval |
+| Promotion CI configuration | PASS | Exact integrated dev b5805b52 passed run 49403498920; main-target execution NOT RUN until promotion |
+| Final M1 acceptance | NOT RUN | [Proposed acceptance](m1-acceptance.md); approval, exact acceptance CI and promotion pending |
 
 ## M1.8a scope
 
@@ -38,3 +39,7 @@ PR #15 initial run 49401718550 intentionally failed stale-lock validation. Gener
 ## M1.8c repository protection preparation
 
 Candidate extends pull_request target branches from dev to dev and main, preserving workflow name, job names (sdk-spike and package-checks), checks, lock, permissions and isolation. This permits promotion PRs to receive the same checks before merge rather than only after main push. Exact PR and integrated dev verification required; actual main-target PR trigger NOT RUN until promotion. Maintainer should inspect existing rulesets, confirm active enforcement for dev/main, no bypass, required PR and conversation resolution, no force pushes/deletion, automatic head deletion off, no linear-history requirement for merge-commit promotion, and add the two actual GitHub Actions check contexts after successful baseline. Zero required formal approvals remains the prior maintainer decision; human review remains procedural. Recommend requiring current base before merge, without merge queue. Verify non-destructively on ordinary PRs and rule insights where available. Settings access through connector BLOCKED, no settings changed. If private-repository plan prevents enforcement, record explicit maintainer exception or resolve before M1 acceptance.
+
+## M1.8c integration receipt and governance clarification (2026-12-14)
+
+PR #16 head 206f99c27bd0467e51fcf8467cb085df52238f45 passed [run 49403221938](https://github.com/ShadyLogic/TakleBox/actions/runs/49403221938). Exact integrated dev b5805b52a7ec0b5ec1884c0953199e2d894454e4 passed [run 49403498920](https://github.com/ShadyLogic/TakleBox/actions/runs/49403498920); no file differences. Both jobs passed, 55 tests and 78 subtests, lint, strict types, audits, wheel and offline demo. Maintainer clarified GitHub Free/private repository, no rulesets. This supersedes the earlier assumptions about configured rules; the previous checklist is historical and cannot be enforced under the current plan. No settings were changed. Proposed exception and compensating controls are in m1-acceptance.md; enforcement remains BLOCKED, actual main-target CI NOT RUN, acceptance awaits maintainer decision.
