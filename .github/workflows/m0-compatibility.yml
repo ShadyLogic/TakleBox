@@ -89,8 +89,20 @@ jobs:
       - name: Unit and contract tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          TEST_PYTHON=$(uv run --locked --with pytest==9.0.2 python -c 'import sys; print(sys.executable)')
-          sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" "$3" -m pytest -q' _ "$(id -un)" "$HOME" "$TEST_PYTHON"
+          uv run --locked --with pytest==9.0.2 python - <<'PY'
+          import os
+          import pwd
+          import subprocess
+          import sys
+
+          # Keep uv's temporary overlay alive until isolated pytest exits.
+          command = [
+              "sudo", "unshare", "--net", "--", "bash", "-euc",
+              'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" "$3" -m pytest -q',
+              "_", pwd.getpwuid(os.getuid()).pw_name, os.environ["HOME"], sys.executable,
+          ]
+          raise SystemExit(subprocess.run(command, check=False).returncode)
+          PY
       - name: Record installed project dependency license metadata
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
