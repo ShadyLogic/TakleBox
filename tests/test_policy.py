@@ -16,9 +16,7 @@ from taklebox.core.policy import (
 )
 from taklebox.core.registry import ToolRegistry
 
-SCHEMA = JsonObject(
-    '{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}'
-)
+SCHEMA = JsonObject('{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}')
 REF = ToolRef("alpha", "lookup", SCHEMA.digest())
 OTHER = ToolRef("beta", "lookup", SCHEMA.digest())
 DESCRIPTOR = ToolDescriptor(
@@ -148,7 +146,7 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("sample", repr(action))
         self.assertNotIn(DESTINATION, repr(action))
         with self.assertRaises(FrozenInstanceError):
-            setattr(action, "action_id", "tampered")
+            action.action_id = "tampered"  # type: ignore[misc]
 
     def test_invalid_proposals_and_effective_arguments_are_rejected(self) -> None:
         policy = PolicySnapshot(SCOPE, (READ,))
@@ -173,7 +171,8 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             PolicySnapshot(SCOPE, (READ, READ))
         with self.assertRaises(PolicyError):
-            PolicySnapshot(SCOPE, (READ, replace(READ, effect=ActionEffect.MUTATION)))
+            conflict = replace(READ, effect=ActionEffect.MUTATION, allow_without_approval=False)
+            PolicySnapshot(SCOPE, (READ, conflict))
         with self.assertRaises(PolicyError):
             replace(SCOPE, actor_id="")
         with self.assertRaises(PolicyError):
