@@ -64,7 +64,10 @@ jobs:
           uv --version
           if ! uv lock --check; then
             echo "Lockfile is stale; generate candidate for maintainer review."
-            uv lock
+            uv lock > "$RUNNER_TEMP/taklebox-lock-generation.log" 2>&1
+            cat "$RUNNER_TEMP/taklebox-lock-generation.log"
+            python -c 'import tomllib; from pathlib import Path; tomllib.loads(Path("uv.lock").read_text(encoding="utf-8"))'
+            sha256sum uv.lock
             echo "BEGIN_TAKLEBOX_LOCK"
             cat uv.lock
             echo "END_TAKLEBOX_LOCK"

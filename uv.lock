@@ -1,12 +1,3 @@
-Added h11 v0.16.0
-Added httpcore v1.0.9
-Added httpx v0.29.0
-Added idna v3.22
-Added ollama v0.6.5
-Added pydantic v2.14.4
-Added pydantic-core v2.50.5
-Added typing-extensions v4.16.0
-Added typing-inspection v0.4.5
 version = 1
 revision = 3
 requires-python = ">=3.12"
