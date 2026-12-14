@@ -1,6 +1,6 @@
 # M2.1 shared argument validation
 
-Status: candidate; M2.1 exact CI and integration NOT RUN at authoring. R03 partial implementation, not complete M2 acceptance.
+Status: merged and verified via PR #20; exact PR and integrated CI PASS. R03 partial implementation, not complete M2 acceptance.
 
 Baseline: ADR 0003 reviewed and merged via PR #19, candidate 5e0c210d156b0d6829ba4dbe0b3357d30e1d4015, [PR run 49405545173](https://github.com/ShadyLogic/TakleBox/actions/runs/49405545173) PASS. Integrated dev 3459ac895ee5885dc3b34be39af1836da18d32db, [push run 49405726980](https://github.com/ShadyLogic/TakleBox/actions/runs/49405726980) PASS; zero file differences, both jobs verified.
 
@@ -12,11 +12,11 @@ Schema and argument caps are each 65536 bytes of canonical ASCII JSON, inclusive
 
 ## Verification gates
 
-| Gate | Expected evidence | Status at authoring |
+| Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Shared validation | Positive primitive/optional/empty schemas; bool versus numeric, missing and extra fields, malformed and unsupported schemas | NOT RUN |
-| Independent final check | Projected acceptance does not imply effective acceptance; synthetic projection drift yields INVALID and zero dispatch | NOT RUN |
-| Size limits | Exact and over-limit canonical bytes, escaped Unicode, oversized proposal no dispatch | NOT RUN |
-| Regression | Existing registry, fixture engine, provider, transport, offline demo and full locked CI | NOT RUN |
+| Shared validation | Positive primitive/optional/empty schemas; bool versus numeric, missing and extra fields, malformed and unsupported schemas | PASS |
+| Independent final check | Projected acceptance does not imply effective acceptance; synthetic projection drift yields INVALID and zero dispatch | PASS |
+| Size limits | Exact and over-limit canonical bytes, escaped Unicode, oversized proposal no dispatch | PASS |
+| Regression | Existing registry, fixture engine, provider, transport, offline demo and full locked CI | PASS |
 
-Run both existing CI jobs, on GitHub-hosted Ubuntu with Python 3.12 and uv 0.10.0, using committed lock. Record exact head/integrated SHA, run IDs and actual results after verification. No live provider/service; no durable approval, policy, credential, ledger or production security claims. Trusted preparation and final post-transformation validation remain M2.5, broader schema dialect support is deferred. Next M2.2 immutable action and trusted grant/effect policy.
+Run both existing CI jobs, on GitHub-hosted Ubuntu with Python 3.12 and uv 0.10.0, using committed lock. Final receipt: PR #20 head 7c2c6f8a2acb61169f77a1c53e678d5a05f2dae2 [CI 49406260637](https://github.com/ShadyLogic/TakleBox/actions/runs/49406260637) PASS; integrated dev 0f927a08a482ddb2174b36c76b8c9de1e0b1bd9e [CI 49406422171](https://github.com/ShadyLogic/TakleBox/actions/runs/49406422171) PASS. Both jobs completed successfully; zero file differences. No live provider/service; no durable approval, policy, credential, ledger or production security claims. Trusted preparation and final post-transformation validation remain M2.5, broader schema dialect support is deferred. Next M2.2 immutable action and trusted grant/effect policy.
