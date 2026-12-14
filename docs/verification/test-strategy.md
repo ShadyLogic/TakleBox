@@ -1,0 +1,20 @@
+# Verification strategy
+
+Status: planned; no runtime checks have been executed. Tests must use isolated temporary stores, fake inference providers, SDK-compatible mock MCP servers and synthetic identities. Default CI denies live external tool calls and contains no real credentials.
+
+| Suite | Evidence |
+| --- | --- |
+| Unit | Schema validation, namespace mapping, predicates, reducer, limits, context packing, redaction |
+| Contract | Provider tool-call/finish/error normalization; MCP discovery/pagination, schema changes, hooks, storage atomicity and versions |
+| Integration | End-to-end mock provider -> policy -> MCP -> ledger/state -> sanitized model result |
+| Security | Injection, secret canaries, denied/destructive calls, cross-agent/server leakage, approval mismatch, untrusted URLs and plugin rejection |
+| Recovery | Kill between intent/dispatch/result/commit; restart UNKNOWN; no duplicate writes; backup/restore and migration |
+| Regression | Reproduce Phase 0 wrong seat, prerequisite errors, attribution, phantom recipient, rejected engraving, denied departure, context overflow |
+| Extensibility | Second unrelated service works using configuration/adapter only; core diff inspected |
+| Performance | Record token usage, tool latency, error/success and resource use; explicit environment and model digest |
+
+## Live checks
+Only operator-approved manual runs using isolated test identities and bounded actions after mock gates. Never use exposed Phase 0 credentials. Confirm server response, not UI checkmarks. Record approved/denied attempts, classified outcomes, exact tested SHA, config/schema versions, model digest, prompt, host RAM/VRAM, and sanitized source events. No destructive tests against real services.
+
+## Acceptance record template
+Milestone / requirement IDs; candidate SHA; environment; fixture versions; commands and CI links; per-gate PASS/FAIL/SKIPPED/BLOCKED/NOT RUN; defects, residual risks and rollback; maintainer decision. No green mock run substitutes for required live verification. For docs M0, check relative links, terminology, requirement/gate traceability, security boundaries, absence of secrets and reviewed alternatives. GitHub Actions planned, not enabled by this document.
