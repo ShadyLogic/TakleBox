@@ -1,0 +1,52 @@
+name: M0 SDK compatibility
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/m0-compatibility.yml'
+      - 'experiments/m0/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m0-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sdk-spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Resolve candidate dependencies
+        id: resolve
+        run: |
+          python --version
+          python -m pip install uv
+          uv --version
+          uv pip compile --generate-hashes experiments/m0/requirements.in -o "$RUNNER_TEMP/m0-resolved.txt"
+          cat "$RUNNER_TEMP/m0-resolved.txt"
+          uv venv "$RUNNER_TEMP/m0-venv" --python 3.12
+          uv pip sync --require-hashes --python "$RUNNER_TEMP/m0-venv/bin/python" "$RUNNER_TEMP/m0-resolved.txt"
+          uv pip check --python "$RUNNER_TEMP/m0-venv/bin/python"
+      - name: Record dependency license metadata
+        run: |
+          "$RUNNER_TEMP/m0-venv/bin/python" - <<'PY'
+          from importlib.metadata import distributions
+          for d in sorted(distributions(), key=lambda x: x.metadata['Name'].lower()):
+              m = d.metadata
+              print(m['Name'], d.version, m.get('License-Expression') or m.get('License') or m.get_all('Classifier', []) or 'UNSPECIFIED')
+          PY
+      - name: Exercise SDKs in loopback-only namespace
+        run: |
+          sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" NO_PROXY=127.0.0.1,localhost "$3" "$4"' _ "$(id -un)" "$HOME" "$RUNNER_TEMP/m0-venv/bin/python" "$GITHUB_WORKSPACE/experiments/m0/compatibility.py"
+      - name: Audit resolved dependencies
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        run: |
+          uvx pip-audit -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip
