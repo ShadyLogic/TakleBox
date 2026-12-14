@@ -20,7 +20,7 @@ Read AGENTS.md, architecture, threat model and current milestone. Record design 
 - Remaining limitations, rollback/recovery and next actions
 
 ## Testing
-The M1.8b candidate uses the committed runtime/development uv.lock in both CI jobs. Use Python 3.12 and uv 0.10.0, sync locked dependencies with --no-install-project, then sync --locked --no-build-isolation to use the reviewed backend. Do not use ad hoc uvx or uv run --with overlays for acceptance checks. Lock changes must be reviewed before tests count as passing. The old M0 requirements file is historical evidence; the SDK probe now runs against the reviewed project graph.
+Both CI jobs use the reviewed and verified runtime/development uv.lock. Use Python 3.12 and uv 0.10.0, sync locked dependencies with --no-install-project, then sync --locked --no-build-isolation to use the reviewed backend. Do not use ad hoc uvx or uv run --with overlays for acceptance checks. Lock changes must be reviewed before tests count as passing. The old M0 requirements file is historical evidence; the SDK probe now runs against the reviewed project graph.
 
 CI must use synthetic models and MCP servers, temporary databases and restricted networking. Live integration testing requires explicit operator approval and disposable test identities/resources. Keep secrets outside logs and artifacts; redact evidence before sharing. Do not modify live ScopeWeaver, other repositories, host infrastructure or unrelated services during tests. Documentation-only checks may be lightweight; substantive contract changes must trigger affected suites once implemented.
 
