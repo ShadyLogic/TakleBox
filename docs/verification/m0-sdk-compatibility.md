@@ -1,6 +1,6 @@
 # M0 SDK compatibility experiment
 
-Status: prepared; execution NOT RUN at authoring time. This is a disposable selection experiment, not production runtime code or evidence of M1-M4 completion.
+Status: first candidate failed during SDK import; corrected candidate execution pending. This is a disposable selection experiment, not production runtime code or evidence of M1-M4 completion.
 
 ## Scope and inputs
 
@@ -24,6 +24,13 @@ The workflow generates a hash-pinned dependency resolution for the experiment, p
 | S10 | Pagination | Client drains cursor pages with cycle/size bound; SDK high-level fixtures return one page; multi-page wire behavior NOT RUN and must be tested at M1 |
 
 All checks are selection evidence only. S08 is a narrow canary test, not a comprehensive redaction implementation. The toy policy is not production authorization. A timeout does not prove no external effect. GitHub ruleset enforcement, actual model behavior, older-protocol interoperability, broader error recovery and production isolation are not established here.
+
+## First-run evidence (superseded candidate)
+
+- Commit 58350f1d851a00a50a121703be11710f886908c9; workflow run 49379970348, job 151975651917 (2026-12-14).
+- Python 3.12.16 and all 32 resolved packages installed; uv pip check passed; license metadata inventory printed. S01 installation/compatibility passed, but import failed; full S01 gate not accepted. S02-S08 and S10 NOT RUN. S09 audit skipped, license review pending.
+- Root cause: MCP 2.3.0 does not export RequestTimeoutError at package root. Current unversioned client documentation differs from installed API. Use MCPError and assert the documented v2 REQUEST_TIMEOUT code; unexpected MCP errors still fail. Use an explicit Pydantic return type for the fixture's output contract and assert the synthetic canary is present in raw structured output before filtering. The audit now runs independently of probe success when dependency setup succeeds. No version downgrade or skipped assertions.
+- References: https://py.sdk.modelcontextprotocol.io/es/migration/ (v2 timeout code), https://py.sdk.modelcontextprotocol.io/servers/structured-output/ (typed output). Exact tagged source was unavailable during review. Corrected candidate must be validated by CI.
 
 ## Evidence and execution
 
