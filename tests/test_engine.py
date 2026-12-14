@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from taklebox.core.contracts import (
     EvidenceLevel,
@@ -19,6 +20,7 @@ from taklebox.core.contracts import (
 )
 from taklebox.core.engine import FixtureGrant, RunLimits, StopReason, run_fixture
 from taklebox.core.registry import ToolRegistry
+from taklebox.core.validation import MAX_ARGUMENT_BYTES
 
 SCHEMA = JsonObject(
     '{"type":"object","properties":{"query":{"type":"string"}},'
@@ -122,6 +124,35 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(report.dispatched, 0)
                 self.assertEqual(transport.calls, [])
                 self.assertEqual(len(provider.requests), 1)
+
+    async def test_effective_schema_is_checked_after_projected_validation(self) -> None:
+        weaker = JsonObject('{"type":"object","properties":{}}')
+        provider = Provider((proposal("{}"),))
+        transport = Transport()
+        # Synthetic projection drift: the effective schema still requires query.
+        with patch("taklebox.core.registry._project_schema", return_value=weaker):
+            report = await run_fixture(provider, transport, REGISTRY, GRANTS, "lookup", context())
+        self.assertEqual(report.stop, StopReason.INVALID)
+        self.assertEqual(report.outcomes[0].status, ExecutionStatus.INVALID)
+        self.assertEqual(report.dispatched, 0)
+        self.assertEqual(transport.calls, [])
+
+    async def test_oversized_arguments_do_not_dispatch(self) -> None:
+        arguments = JsonObject.from_mapping({"query": "x" * MAX_ARGUMENT_BYTES})
+        provider = Provider((ToolProposal("one", ALIAS, arguments),))
+        transport = Transport()
+        report = await run_fixture(
+            provider,
+            transport,
+            REGISTRY,
+            GRANTS,
+            "lookup",
+            context(),
+            RunLimits(max_context_bytes=1048576),
+        )
+        self.assertEqual(report.stop, StopReason.INVALID)
+        self.assertEqual(report.dispatched, 0)
+        self.assertEqual(transport.calls, [])
 
     async def test_budget_and_duplicate_call_id(self) -> None:
         for limit, stop in ((1, StopReason.LIMIT), (2, StopReason.INVALID)):
