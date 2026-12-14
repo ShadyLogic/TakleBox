@@ -114,9 +114,10 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(budget.usage().dispatches, 2)
         self.clock.now = 100
         budget = self.budget()
-        budget.record_proposals(2)
+        budget.record_proposals(1)
         budget.reserve_dispatch()
         budget.finish_dispatch(0)
+        budget.record_proposals(1)
         self.clock.now = 100.999
         with self.assertRaises(BudgetError) as error:
             budget.check_dispatch()
@@ -211,6 +212,31 @@ class BudgetTests(unittest.TestCase):
         budget.record_success()
         self.assertEqual(budget.usage().consecutive_errors, 0)
         self.assertEqual(budget.usage().reserved_tokens, 15)
+
+    def test_no_reusable_proposal_or_failed_dispatch_allowance(self) -> None:
+        for count, reject in ((1, True), (2, False), (1, False)):
+            with self.subTest(count=count, reject=reject):
+                budget = self.budget()
+                budget.record_proposals(count)
+                if reject:
+                    budget.record_error()
+                elif count == 1:
+                    budget.reserve_dispatch()
+                    budget.finish_dispatch(0)
+                self.clock.now = 102
+                with self.assertRaises(BudgetError) as error:
+                    budget.reserve_dispatch()
+                self.assertEqual(error.exception.reason, BudgetStop.INVALID_SEQUENCE)
+        budget = self.budget()
+        budget.record_proposals(1)
+        budget.reserve_dispatch()
+        with self.assertRaises(BudgetError) as error:
+            budget.record_error()
+        self.assertEqual(error.exception.reason, BudgetStop.DISPATCH_FAILED)
+        self.assertEqual(budget.usage().dispatches, 1)
+        self.assertEqual(budget.usage().consecutive_errors, 1)
+        with self.assertRaises(BudgetError):
+            budget.record_proposals(1)
 
     def test_invalid_limits(self) -> None:
         for limits in (
