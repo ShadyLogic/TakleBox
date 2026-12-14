@@ -34,7 +34,9 @@ class BudgetTests(unittest.TestCase):
 
     def test_reservation_is_cumulative_and_no_refund(self) -> None:
         budget = self.budget()
-        deadline = budget.reserve_inference(context_bytes=50, input_token_bound=30, output_tokens=20)
+        deadline = budget.reserve_inference(
+            context_bytes=50, input_token_bound=30, output_tokens=20
+        )
         self.assertEqual(deadline, 115)
         budget.finish_inference(TokenUsage(1, 1))
         budget.reserve_inference(context_bytes=50, input_token_bound=30, output_tokens=20)
