@@ -67,7 +67,9 @@ class OllamaProviderTests(unittest.IsolatedAsyncioTestCase):
             body = json.loads(request.content)
             self.assertEqual(body["model"], "fixture-model")
             if request.url.path == "/api/show":
-                return httpx.Response(200, json={"capabilities": ["completion", "tools"]})
+                return httpx.Response(
+                    200, json={"model_info": {}, "capabilities": ["completion", "tools"]}
+                )
             self.assertEqual(body["tools"][0]["function"]["parameters"], SCHEMA.to_mapping())
             self.assertEqual(body["options"]["num_predict"], 64)
             self.assertEqual(body["options"]["num_ctx"], 4096)
@@ -113,13 +115,28 @@ class OllamaProviderTests(unittest.IsolatedAsyncioTestCase):
 
         async def handler(request: httpx.Request) -> httpx.Response:
             paths.append(request.url.path)
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json={"model_info": {}})
 
         provider = OllamaProvider(CONFIG, transport=httpx.MockTransport(handler))
         result = await provider.generate(
             InferenceRequest(context(), (Message(Role.USER),), (TOOL,))
         )
         self.assertEqual(result.failure, FailureKind.UNSUPPORTED)
+        self.assertEqual(paths, ["/api/show"])
+
+    async def test_malformed_capability_response_fails_closed(self) -> None:
+        paths: list[str] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            return httpx.Response(200, json={"capabilities": ["tools"]})
+
+        provider = OllamaProvider(CONFIG, transport=httpx.MockTransport(handler))
+        result = await provider.generate(
+            InferenceRequest(context(), (Message(Role.USER),), (TOOL,))
+        )
+        self.assertEqual(result.failure, FailureKind.MALFORMED)
+        self.assertEqual(result.proposals, ())
         self.assertEqual(paths, ["/api/show"])
 
     async def test_unsupported_projection_and_options_never_send(self) -> None:
@@ -142,19 +159,29 @@ class OllamaProviderTests(unittest.IsolatedAsyncioTestCase):
             ("stop", "unknown_alias", FinishReason.ERROR),
         ):
             with self.subTest(reason=reason, alias=alias):
+                paths: list[str] = []
 
                 async def handler(
-                    request: httpx.Request, reason: str = reason, alias: str = alias
+                    request: httpx.Request,
+                    reason: str = reason,
+                    alias: str = alias,
+                    paths: list[str] = paths,
                 ) -> httpx.Response:
+                    paths.append(request.url.path)
                     if request.url.path == "/api/show":
-                        return httpx.Response(200, json={"capabilities": ["tools"]})
+                        return httpx.Response(
+                            200, json={"model_info": {}, "capabilities": ["tools"]}
+                        )
                     return chat_response(reason=reason, name=alias)
 
                 provider = OllamaProvider(CONFIG, transport=httpx.MockTransport(handler))
                 request = InferenceRequest(context(), (Message(Role.USER),), (TOOL,))
                 result = await provider.generate(request)
+                self.assertEqual(paths, ["/api/show", "/api/chat"])
                 self.assertEqual(result.finish, expected)
                 self.assertEqual(result.proposals, ())
+                if expected == FinishReason.ERROR:
+                    self.assertEqual(result.failure, FailureKind.MALFORMED)
 
     async def test_error_and_redirect_are_not_retried(self) -> None:
         for status, failure in (
