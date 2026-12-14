@@ -1,6 +1,6 @@
 # Roadmap and acceptance gates
 
-Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verification/m0-acceptance.md); M1.1 merged and verified; M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1.8 implementation verification complete; [M1 accepted and promoted](../verification/m1-acceptance.md). M2 design accepted via PR #19; [M2.1 shared validation candidate](../verification/m2-validation.md) in review. M2 acceptance and M3-M12 NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
+Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verification/m0-acceptance.md); M1.1 merged and verified; M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1.8 implementation verification complete; [M1 accepted and promoted](../verification/m1-acceptance.md). M2 design accepted via PR #19; [M2.1 shared validation](../verification/m2-validation.md) merged and verified; [M2.2 policy candidate](../verification/m2-policy.md) in review. M2 acceptance and M3-M12 NOT RUN. Maintainer review and exact-candidate evidence required for exits. No next milestone before previous gate or explicit documented exception.
 
 | Milestone | Deliverables and exit criteria | Requirements |
 | --- | --- | --- |
@@ -27,4 +27,4 @@ Status as of 2026-12-14: Phase 0 recorded; [M0 accepted and promoted](../verific
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-[ADR 0003](../decisions/0003-controlled-execution.md) accepted; verify M2.1 shared validation candidate and integrated dev CI, then begin M2.2 immutable actions and trusted policy. M2 addresses R03-R06 with synthetic-only execution; no live calls, credentials, durable state or later milestones. Prefer a minimal vertical slice over scaffolding all future components.
+[ADR 0003](../decisions/0003-controlled-execution.md) accepted; M2.1 integrated CI passed; verify M2.2 policy candidate and integrated CI, then begin M2.3 single-use approval binding. M2 addresses R03-R06 with synthetic-only execution; no live calls, credentials, durable state or later milestones. Prefer a minimal vertical slice over scaffolding all future components.
