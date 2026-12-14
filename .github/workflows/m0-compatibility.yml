@@ -21,20 +21,18 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      - name: Resolve candidate dependencies
+      - name: Install locked SDK regression environment
         id: resolve
         run: |
           python --version
-          python -m pip install uv==0.13.15
+          python -m pip install --no-deps uv==0.10.0
           uv --version
-          uv pip compile --generate-hashes experiments/m0/requirements.in -o "$RUNNER_TEMP/m0-resolved.txt"
-          cat "$RUNNER_TEMP/m0-resolved.txt"
-          uv venv "$RUNNER_TEMP/m0-venv" --python 3.12
-          uv pip sync --require-hashes --python "$RUNNER_TEMP/m0-venv/bin/python" "$RUNNER_TEMP/m0-resolved.txt"
-          uv pip check --python "$RUNNER_TEMP/m0-venv/bin/python"
+          uv lock --check
+          uv sync --locked --no-install-project
+          uv pip check --python .venv/bin/python
       - name: Record dependency license metadata
         run: |
-          "$RUNNER_TEMP/m0-venv/bin/python" - <<'PY'
+          .venv/bin/python - <<'PY'
           from importlib.metadata import distributions
           for d in sorted(distributions(), key=lambda x: x.metadata['Name'].lower()):
               m = d.metadata
@@ -42,11 +40,12 @@ jobs:
           PY
       - name: Exercise SDKs in loopback-only namespace
         run: |
-          sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" NO_PROXY=127.0.0.1,localhost "$3" "$4"' _ "$(id -un)" "$HOME" "$RUNNER_TEMP/m0-venv/bin/python" "$GITHUB_WORKSPACE/experiments/m0/compatibility.py"
-      - name: Audit resolved dependencies
+          sudo unshare --net -- bash -euc 'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" NO_PROXY=127.0.0.1,localhost "$3" "$4"' _ "$(id -un)" "$HOME" "$GITHUB_WORKSPACE/.venv/bin/python" "$GITHUB_WORKSPACE/experiments/m0/compatibility.py"
+      - name: Audit locked SDK runtime dependencies
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         run: |
-          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/m0-resolved.txt" --require-hashes --disable-pip
+          uv export --locked --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/m0-runtime.txt"
+          .venv/bin/pip-audit -r "$RUNNER_TEMP/m0-runtime.txt" --require-hashes --disable-pip
   package-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -61,7 +60,7 @@ jobs:
         id: install
         run: |
           python --version
-          python -m pip install uv==0.10.0
+          python -m pip install --no-deps uv==0.10.0
           uv --version
           if ! uv lock --check; then
             echo "Lockfile is stale; generate candidate for maintainer review."
@@ -75,27 +74,29 @@ jobs:
             echo "::error::Generated lock must be reviewed and committed before tests can pass."
             exit 1
           fi
-          uv sync --locked
-          uv run --locked taklebox --version
+          uv sync --locked --no-install-project
+          uv sync --locked --no-build-isolation
+          uv pip check --python .venv/bin/python
+          .venv/bin/taklebox --version
       - name: Lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: uvx ruff@0.15.0 check src tests
+        run: .venv/bin/ruff check src tests
       - name: Format check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: uvx ruff@0.15.0 format --check src tests
+        run: .venv/bin/ruff format --check src tests
       - name: Type check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: uv run --locked --with types-PyYAML==6.0.12.20261103 --with mypy==1.19.1 mypy src tests
+        run: .venv/bin/mypy src tests
       - name: Unit and contract tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          uv run --locked --with pytest==9.0.2 python - <<'PY'
+          .venv/bin/python - <<'PY'
           import os
           import pwd
           import subprocess
           import sys
 
-          # Keep uv's temporary overlay alive until isolated pytest exits.
+          # Use the committed development lock, with no transient tool overlay.
           command = [
               "sudo", "unshare", "--net", "--", "bash", "-euc",
               'ip link set lo up; exec runuser -u "$1" -- env -i PATH=/usr/bin:/bin HOME="$2" "$3" -m pytest -q',
@@ -117,11 +118,17 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           uv export --locked --no-dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/taklebox-runtime.txt"
-          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/taklebox-runtime.txt" --require-hashes --disable-pip
-      - name: Build and verify installed wheel
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.audit_runtime.outcome == 'success' }}
+          .venv/bin/pip-audit -r "$RUNNER_TEMP/taklebox-runtime.txt" --require-hashes --disable-pip
+      - name: Audit locked development dependencies
+        id: audit_dev
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          uv build
+          uv export --locked --group dev --no-emit-project --format requirements-txt -o "$RUNNER_TEMP/taklebox-development.txt"
+          .venv/bin/pip-audit -r "$RUNNER_TEMP/taklebox-development.txt" --require-hashes --disable-pip
+      - name: Build and verify installed wheel
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.audit_runtime.outcome == 'success' && steps.audit_dev.outcome == 'success' }}
+        run: |
+          uv build --no-build-isolation --python .venv/bin/python
           uv venv "$RUNNER_TEMP/taklebox-wheel" --python 3.12
           uv pip sync --require-hashes --python "$RUNNER_TEMP/taklebox-wheel/bin/python" "$RUNNER_TEMP/taklebox-runtime.txt"
           uv pip install --python "$RUNNER_TEMP/taklebox-wheel/bin/python" --no-deps dist/*.whl
@@ -130,3 +137,5 @@ jobs:
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -c "from taklebox.transports.mcp_http import MCPHTTPTransport; assert MCPHTTPTransport is not None"
           "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" --version
           "$RUNNER_TEMP/taklebox-wheel/bin/python" -m taklebox --help
+          "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" validate examples/agent.yaml
+          "$RUNNER_TEMP/taklebox-wheel/bin/taklebox" demo
