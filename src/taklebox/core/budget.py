@@ -25,6 +25,7 @@ class BudgetStop(StrEnum):
     RESULT_BYTES = "result_bytes"
     RATE = "rate"
     INVALID_SEQUENCE = "invalid_sequence"
+    DISPATCH_FAILED = "dispatch_failed"
 
 
 class BudgetError(RuntimeError):
@@ -115,6 +116,7 @@ class RunBudget:
         self._stop: BudgetStop | None = None
         self._turns = 0
         self._proposals = 0
+        self._pending_proposal = False
         self._dispatches = 0
         self._errors = 0
         self._input = 0
@@ -213,6 +215,8 @@ class RunBudget:
         """Reserve trusted input upper bound and requested output before generation."""
         now = self.check()
         self._idle()
+        if self._pending_proposal:
+            self._fail(BudgetStop.INVALID_SEQUENCE)
         self._size(context_bytes, self._limits.max_context_bytes, BudgetStop.CONTEXT_BYTES)
         if input_token_bound is None or not _integer(input_token_bound, 1, 1048576):
             self._fail(BudgetStop.TOKEN_BOUND)
@@ -249,11 +253,13 @@ class RunBudget:
         """Charge all observed proposals, including invalid or denied ones."""
         self.check()
         self._idle()
-        if not _integer(count, 1, 1048576):
+        if self._pending_proposal or not _integer(count, 1, 1048576):
             self._fail(BudgetStop.INVALID_SEQUENCE)
         self._proposals += count
         if self._proposals > self._limits.max_proposals:
             self._fail(BudgetStop.PROPOSALS)
+        # M2 accepts one proposal per generation; batches cannot dispatch.
+        self._pending_proposal = count == 1
 
     def check_dispatch(self) -> float:
         """Recheck before approval consumption, then reserve immediately before send."""
@@ -261,7 +267,7 @@ class RunBudget:
         self._idle()
         if self._dispatches >= self._limits.max_dispatches:
             self._fail(BudgetStop.DISPATCHES)
-        if self._dispatches >= self._proposals:
+        if not self._pending_proposal:
             self._fail(BudgetStop.INVALID_SEQUENCE)
         if (
             self._last_dispatch is not None
@@ -272,6 +278,7 @@ class RunBudget:
 
     def reserve_dispatch(self) -> float:
         now = self.check_dispatch()
+        self._pending_proposal = False
         self._dispatches += 1
         self._last_dispatch = now
         return self._begin("dispatch", now)
@@ -285,8 +292,12 @@ class RunBudget:
     def record_error(self) -> None:
         """Charge a failed operation or refusal; reservations remain charged."""
         self.check()
+        was_dispatch = self._active == "dispatch"
+        self._pending_proposal = False
         self._clear()
         self._errors += 1
+        if was_dispatch:
+            self._fail(BudgetStop.DISPATCH_FAILED)
         if self._errors >= self._limits.max_consecutive_errors:
             self._fail(BudgetStop.ERRORS)
 
@@ -294,4 +305,6 @@ class RunBudget:
         """Reset consecutive errors only after a caller-classified successful action."""
         self.check()
         self._idle()
+        if self._pending_proposal:
+            self._fail(BudgetStop.INVALID_SEQUENCE)
         self._errors = 0
