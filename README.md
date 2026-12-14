@@ -27,7 +27,8 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [Architecture decisions](docs/decisions/0001-foundation.md) | Proposed technology choices and unresolved questions |
 | [Phase 0 experiments](docs/experiments/phase-0.md) | Sanitized observations from local model trials |
 | [Divebots profile](docs/integrations/divebots.md) | Reference integration requirements |
-| [Runtime landscape](docs/research/runtime-landscape.md) | Evaluation plan before building |
+| [Runtime landscape](docs/research/runtime-landscape.md) | Evidence-based framework comparison and compatibility spike plan |
+| [ADR 0002](docs/decisions/0002-runtime-selection.md) | Proposed build-vs-reuse decision |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
