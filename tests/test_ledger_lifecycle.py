@@ -74,7 +74,10 @@ class LifecycleTests(unittest.TestCase):
             (),
             (START, START),
             (START, VALIDATED),
-            (*FULL[:3], replace(REQUIRED, run_id="other", binding=replace(BINDING, run_id="other"))),
+            (
+                *FULL[:3],
+                replace(REQUIRED, run_id="other", binding=replace(BINDING, run_id="other")),
+            ),
             (*FULL[:3], replace(REQUIRED, binding=replace(BINDING, policy_version="changed"))),
             (*FULL[:5], replace(CONSUMED, reviewer_id="other")),
             (*FULL[:5], replace(CONSUMED, source_sequence=4)),
@@ -195,7 +198,11 @@ class LifecycleTests(unittest.TestCase):
         ):
             with self.assertRaises(LedgerError):
                 _check(
-                    (*FULL[:-1], second, replace(VALIDATED, sequence=12, attempt=11, binding=binding))
+                    (
+                        *FULL[:-1],
+                        second,
+                        replace(VALIDATED, sequence=12, attempt=11, binding=binding),
+                    )
                 )
         updated = replace(BINDING, action_id="action:2", state_version=1)
         _check((*FULL[:-1], second, replace(VALIDATED, sequence=12, attempt=11, binding=updated)))
@@ -213,7 +220,9 @@ class LifecycleTests(unittest.TestCase):
         )
         proposal = replace(PROPOSED, sequence=3, attempt=3)
         refused = replace(proposal, sequence=4, kind=EventKind.REFUSED, reason=EventReason.LIMIT)
-        _check((START, batch, proposal, refused, replace(STOP, sequence=5, reason=EventReason.LIMIT)))
+        _check(
+            (START, batch, proposal, refused, replace(STOP, sequence=5, reason=EventReason.LIMIT))
+        )
         with self.assertRaises(LedgerError):
             _check((START, batch, proposal, replace(VALIDATED, sequence=4, attempt=3)))
 
