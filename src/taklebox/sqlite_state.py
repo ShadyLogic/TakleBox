@@ -800,8 +800,7 @@ class SQLiteStateStore:
                 (
                     item
                     for item in history
-                    if item.kind == EventKind.RECONCILED
-                    and item.source_sequence == source.sequence
+                    if item.kind == EventKind.RECONCILED and item.source_sequence == source.sequence
                 ),
                 None,
             )
