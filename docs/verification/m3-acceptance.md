@@ -1,6 +1,6 @@
 # M3 acceptance report
 
-Date: 2026-12-15. Disposition: PROPOSED for maintainer acceptance within the synthetic scope of [ADR 0004](../decisions/0004-credentials-state.md). All implementation increments verified; acceptance candidate and promotion NOT RUN. M4 NOT RUN. No authorization for real credentials, live services or deployment.
+Date: 2026-12-15. Disposition: ACCEPTED AND PROMOTED within the synthetic scope of [ADR 0004](../decisions/0004-credentials-state.md). All implementation, acceptance and promotion checks verified; missing dev ref restored at the exact accepted commit. M4 NOT RUN. No authorization for real credentials, live services or deployment.
 
 ## Candidate and environment
 
@@ -21,8 +21,8 @@ Implementation baseline dev 00b2ccb35383eb7856b2119a8fc8afdba6c0e603, identical 
 | T02/T05/T06/T10 negative matrix | PASS within M3 | [M3.6](m3-security-matrix.md): bounded synthetic canary scans of public messages, schemas, reports, diagnostics/logs, SQL traces, DB artifacts and actual rollback journal samples; resolution rotation and secret-bearing backend errors, prior atomicity and recovery tests |
 | R03-R06/R20 regression | PASS within M3 | Single controlled executor; previous SDK/policy/approval/budget regression and locked environment checks retained; English documentation, reproducible evidence |
 | Platform-enforced integration checks | BLOCKED | Existing approved E-M1-01 procedural exception, not platform enforcement |
-| Maintainer M3 acceptance | NOT RUN | Maintainer review of this report and exact acceptance PR after both CI jobs pass |
-| Accepted dev and main promotion | NOT RUN | Verify acceptance integrated push, identical main-target candidate, maintainer merge commit, exact main push and preserved dev |
+| Maintainer M3 acceptance | PASS | PR #42 merged by maintainer after both CI jobs passed |
+| Accepted dev and main promotion | PASS | Exact integrated and main-target CI, merge commit, exact main push, identical tree; missing dev restored and verified |
 
 ## Evidence trail
 
@@ -54,6 +54,10 @@ All listed integrated runs PASS per reviewed receipts. Individual exact candidat
 
 Private GitHub Free repository lacks rulesets per maintainer; platform enforcement remains BLOCKED. [Approved E-M1-01](m1-acceptance.md) substitutes reviewed exact-candidate PRs, both CI jobs, integrated push verification, no direct/force pushes, dev preservation and reviewed merge-commit promotion. A writer can bypass these procedures. Owner: maintainer with contributor assistance; revisit before production or if account/access/governance changes. No settings, visibility or billing change proposed. No new exception requested for the synthetic ADR 0004 scope; M4 portions of shared requirements remain explicitly NOT RUN.
 
-## Acceptance and promotion sequence
+## Final acceptance, promotion and branch recovery receipt
 
-Maintainer review and squash merge of this documentation-only acceptance PR only after exact candidate CI passes. Verify the integrated accepted dev and zero file differences. Open separate dev-to-main promotion PR, verify exact main-target CI and identical merge-candidate content, preserve dev, and use maintainer-approved merge commit (not squash). Verify exact main push and zero content differences and unchanged dev. Record final acceptance/promotion receipts in a subsequent dev documentation PR. M4 begins only after verified promotion. All these future gates remain NOT RUN.
+- PR #42 accepted by maintainer merge at 2026-12-15 18:31:50 UTC. Exact candidate 23812dbdf55297625f0d6713d95874d3fb56f090, [CI 49615414305](https://github.com/ShadyLogic/TakleBox/actions/runs/49615414305) PASS both jobs. Accepted dev 2bcdee6cefd57169f5db03bba1a3973001042cd0, [push CI 49615993117](https://github.com/ShadyLogic/TakleBox/actions/runs/49615993117) PASS both jobs; candidate/integrated compare has zero changed files.
+- PR #43 main-target merge candidate 52871a56d2a8fcd935ec6c9cb07c440868d45cce, zero file differences from accepted dev, [CI 49616568341](https://github.com/ShadyLogic/TakleBox/actions/runs/49616568341) PASS both jobs. Merged 2026-12-15 18:35:51 UTC; promoted main 7fa9b57ceafbf1c26152f5bc5a6725da1eb606b5, parents former main b6fa521c286272645870a30289d4d61862ac0331 and exact accepted dev. [Main push CI 49616821957](https://github.com/ShadyLogic/TakleBox/actions/runs/49616821957) PASS both jobs; handoff reports 173 tests/332 subtests, strict mypy 44 files, Ruff, both audits and clean wheel. Accepted dev is the merge base, main ahead four/behind zero, zero changed files; both commits share exact Git tree 6a1ee0d803bf18058c71fe0e1647c2297cdf277a.
+- Branch incident: after PR #43, dev no longer resolved. On 2026-12-15 resume, complete branch listing omitted dev and direct branch lookup returned 404 Branch not found. Repository metadata independently reported delete_branch_on_merge=false. Cause unknown; do not attribute to automatic deletion or a specific actor without evidence. Earlier M0 incident recorded in CONTRIBUTING.md. No lost accepted content established.
+- Recovery: maintainer explicitly authorized create-only restoration if absent. Recreated dev at exact accepted SHA 2bcdee6cefd57169f5db03bba1a3973001042cd0, not the main merge commit. Readback verified dev at that SHA and main unchanged at 7fa9b57ceafbf1c26152f5bc5a6725da1eb606b5. No overwrite, force push, deletion or settings change. Branch preservation restored. Fresh restoration push [CI 49617886202](https://github.com/ShadyLogic/TakleBox/actions/runs/49617886202) PASS both jobs (rechecked after restoration); exact-dev acceptance and restoration CI both PASS. Require closure PR checks green before merging this receipt; verify integrated closure push before M4.
+- E-M1-01 remains applicable, platform enforcement BLOCKED. No new exception or live authorization. Main retains accepted M3 snapshot; closure documents advance through dev only, not a standalone main promotion. M4 design and implementation NOT RUN at receipt authoring.
