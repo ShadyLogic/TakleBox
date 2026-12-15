@@ -55,3 +55,5 @@ M4.4a verified bounded exact-scope export. M4.4b candidate adds taklebox.replay.
 M4.5a candidate adds trusted local taklebox.backup.backup_database(source, destination) and restore_database(source, destination, manifest), for quiesced v3 databases only. Canonical bounded manifest and fresh publication; no recovery or credential resolution. See [backup verification](../verification/m4-backup.md).
 
 M4.5b extends the trusted backup and restore APIs to exact supported legacy v1/v2 schemas, with full typed validation on a separate disposable migrated copy. The published backup/restore retains its manifest schema version; migration is explicit on opening a working copy, not on restore. See [legacy and runtime restoration](../verification/m4-restore.md).
+
+M4.6 composed security matrix merged and verified; [M4 acceptance review](../verification/m4-acceptance.md) records the synthetic implementation baseline and pending maintainer acceptance. No additional live-provider, storage or execution interface is authorized.
