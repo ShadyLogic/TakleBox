@@ -498,13 +498,9 @@ async def run_controlled(
             count = len(result.proposals)
             if ledger_run is not None:
                 if count == 1:
-                    ledger_run.proposed()
+                    ledger_run.proposed(f"call:{turn}")
                 elif count > 1:
-                    ledger_run.run_event(
-                        EventKind.BATCH_REFUSED,
-                        EventReason.LIMIT,
-                        batch_count=count,
-                    )
+                    ledger_run.batch_refused(count)
                 else:
                     ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.MALFORMED)
             budget.record_proposals(count)
@@ -528,8 +524,19 @@ async def run_controlled(
                 if not validate_arguments(proposal.arguments, descriptor.effective_schema):
                     return refusal(pending, ExecutionStatus.INVALID)
             try:
+                # Retain provider IDs only in the in-memory conversation and duplicate check.
+                # Ledger-mode durable identity is owned by the runtime, not model output.
+                prepared = (
+                    replace(proposal, call_id=f"call:{turn}")
+                    if ledger_run is not None
+                    else proposal
+                )
                 action = policy.prepare(
-                    registry, proposal, target.destination, f"action:{turn}", store=secret_store
+                    registry,
+                    prepared,
+                    target.destination,
+                    f"action:{turn}",
+                    store=secret_store,
                 )
                 if set(action.secret_references) != set(expected_references):
                     return refusal(pending, ExecutionStatus.DENIED)

@@ -57,6 +57,9 @@ class LedgerStateStore(StateStore, Protocol):
     def reconcile_ledger(self, record: ReconciliationRecord) -> StateSnapshot: ...
 
 
+_MAX_ENUMERATED_BATCH = 32
+
+
 class LedgerCoverage(StrEnum):
     NON_LEDGER = "non_ledger"
     NOT_STARTED = "not_started"
@@ -73,6 +76,7 @@ class LedgerRun:
         self._run_id = run_id
         self._sequence = 0
         self._attempt: int | None = None
+        self._correlation: str | None = None
         self._binding: ActionBinding | None = None
         self._grant: int | None = None
         self._pending = False
@@ -92,14 +96,17 @@ class LedgerRun:
         self._sequence = 1
 
     def _append(self, event: LedgerEvent) -> None:
+        self._append_many((event,))
+
+    def _append_many(self, events: tuple[LedgerEvent, ...]) -> None:
         if self._failed or self._stopped or self._pending:
             raise StateError("ledger append unavailable")
         try:
-            self._store.append_ledger_events(self._scope, self._run_id, (event,))
+            self._store.append_ledger_events(self._scope, self._run_id, events)
         except Exception:
             self._failed = True
             raise StateError("ledger append failed") from None
-        self._sequence = event.sequence
+        self._sequence = events[-1].sequence
 
     def run_event(
         self,
@@ -120,7 +127,49 @@ class LedgerRun:
             )
         )
 
-    def proposed(self) -> None:
+    def batch_refused(self, count: int) -> None:
+        """Bound individual refusal records; oversized batches retain a known count."""
+        sequence = self._sequence + 1
+        observed = datetime.now(UTC)
+        events = [
+            LedgerEvent(
+                self._scope,
+                self._run_id,
+                sequence,
+                observed,
+                EventKind.BATCH_REFUSED,
+                reason=EventReason.LIMIT,
+                batch_count=count,
+            )
+        ]
+        if count <= _MAX_ENUMERATED_BATCH:
+            for _ in range(count):
+                sequence += 1
+                events.append(
+                    LedgerEvent(
+                        self._scope,
+                        self._run_id,
+                        sequence,
+                        observed,
+                        EventKind.PROPOSED,
+                        attempt=sequence,
+                    )
+                )
+                events.append(
+                    LedgerEvent(
+                        self._scope,
+                        self._run_id,
+                        sequence + 1,
+                        observed,
+                        EventKind.REFUSED,
+                        attempt=sequence,
+                        reason=EventReason.LIMIT,
+                    )
+                )
+                sequence += 1
+        self._append_many(tuple(events))
+
+    def proposed(self, correlation: str) -> None:
         sequence = self._sequence + 1
         self._append(
             LedgerEvent(
@@ -130,9 +179,11 @@ class LedgerRun:
                 datetime.now(UTC),
                 EventKind.PROPOSED,
                 attempt=sequence,
+                correlation_id=correlation,
             )
         )
         self._attempt = sequence
+        self._correlation = correlation
 
     def validated(self, action: EffectiveAction) -> None:
         self._binding = ActionBinding.from_action(action)
@@ -154,6 +205,7 @@ class LedgerRun:
                 datetime.now(UTC),
                 kind,
                 attempt=self._attempt,
+                correlation_id=self._correlation,
                 binding=self._binding,
                 reason=reason,
                 reviewer_id=reviewer_id,
@@ -167,6 +219,7 @@ class LedgerRun:
 
     def _clear_attempt(self) -> None:
         self._attempt = None
+        self._correlation = None
         self._binding = None
         self._grant = None
 
@@ -181,6 +234,7 @@ class LedgerRun:
                 intent.created_at,
                 EventKind.DISPATCH_INTENT,
                 attempt=self._attempt,
+                correlation_id=self._correlation,
                 binding=self._binding,
             )
             self._store.begin_ledger(intent, action, event)

@@ -171,6 +171,8 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(history[5].source_sequence, history[4].sequence)
         self.assertEqual(history[-1].reason, EventReason.COMPLETE)
+        self.assertEqual(history[6].correlation_id, "call:1")
+        self.assertEqual(provider.requests[-1].messages[-1].tool_call_id, PROPOSAL.call_id)
         self.assertNotIn(b"canary", self.path.read_bytes())
         self.assertEqual(self.store.unresolved(SCOPE), ())
 
@@ -209,8 +211,40 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
         self.assertEqual(transport.calls, 0)
         events = self.store.query_ledger_events(SCOPE, "run")
-        self.assertEqual(events[-2].kind, EventKind.BATCH_REFUSED)
-        self.assertEqual(events[-2].batch_count, 2)
+        self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
+        self.assertEqual(events[1].batch_count, 2)
+        self.assertEqual(
+            tuple(event.kind for event in events[2:]),
+            (
+                EventKind.PROPOSED,
+                EventKind.REFUSED,
+                EventKind.PROPOSED,
+                EventKind.REFUSED,
+                EventKind.RUN_STOPPED,
+            ),
+        )
+
+    async def test_oversized_batch_retains_count_without_enumeration(self) -> None:
+        proposals = tuple(ToolProposal(f"remote-{i}", ALIAS, JsonObject()) for i in range(33))
+        transport = Transport()
+        report = await self._run(Provider(proposals), transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
+        self.assertEqual(events[1].batch_count, 33)
+
+    async def test_admission_failure_never_generates(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        with patch.object(self.store, "start_ledger_run", side_effect=StateError("fixture")):
+            report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.INCOMPLETE)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
 
     async def test_intent_failure_never_invokes(self) -> None:
         transport = Transport()
