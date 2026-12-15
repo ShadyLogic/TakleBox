@@ -1,6 +1,6 @@
 # M2.6 negative security verification
 
-Date: 2026-12-15. Status: merged and verified via PR #25; formal acceptance proposed separately, promotion NOT RUN. M1 accepted/promoted; M2.1-M2.5 integrated. Baseline dev 60dae01b62c5c6b21649f55c474723d2d4167ac1, [CI 49410405351](https://github.com/ShadyLogic/TakleBox/actions/runs/49410405351) PASS, 100 tests and 204 subtests, 30 source files type-checked, both jobs, audits and clean wheel verification. [M2.5 receipt](m2-controlled-execution.md) records exact candidate and integration proof.
+Date: 2026-12-15. Status: merged and verified via PR #25; M2 accepted and promoted; see [final acceptance receipt](m2-acceptance.md). M1 accepted/promoted; M2.1-M2.5 integrated. Baseline dev 60dae01b62c5c6b21649f55c474723d2d4167ac1, [CI 49410405351](https://github.com/ShadyLogic/TakleBox/actions/runs/49410405351) PASS, 100 tests and 204 subtests, 30 source files type-checked, both jobs, audits and clean wheel verification. [M2.5 receipt](m2-controlled-execution.md) records exact candidate and integration proof.
 
 ## Scope and matrix
 
@@ -18,7 +18,7 @@ Existing R03 bounded schema/arguments, R04 exact grants/effects, R05 immutable a
 
 ## Exit sequence
 
-Full R03-R06 evidence reviewed against the scoped ADR; exact candidate and integrated CI passed. See [proposed M2 acceptance](m2-acceptance.md) for maintainer decision and remaining gates. If a gate fails, fix through a focused PR without weakening tests. Promote only after acceptance using the established merge-commit procedure. E-M1-01 remains applicable; no platform enforcement claim.
+Full R03-R06 evidence reviewed against the scoped ADR; exact candidate and integrated CI passed. Formal acceptance and promotion subsequently passed; see [M2 acceptance](m2-acceptance.md) for exact receipts. E-M1-01 remains applicable; no platform enforcement claim.
 
 Residual limits: synthetic trusted in-process hooks and target binding, restricted flat schema, no preparse byte limit, fixture-only token estimate and in-memory approval/cancellation evidence, no secret injection, durable intent, verified domain effects, recovery, actual operator UI or isolation. T02, durable T06/T10 and other later milestone controls remain deferred. No production clearance.
 
