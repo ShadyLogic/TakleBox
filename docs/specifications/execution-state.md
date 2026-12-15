@@ -45,3 +45,7 @@ Allocate context to system policy, identity, relevant schemas, verified state, r
 
 ## Limits
 Run budgets include attempted and dispatched calls, consecutive errors, elapsed wall time, token estimate, result bytes and rate limits; cancellations stop new dispatches and reconcile in-flight actions. Exceeding limits must never implicitly authorize cleanup writes. Operator may approve bounded continuation under policy.
+
+## M4 proposed design
+
+[ADR 0005](../decisions/0005-ledger-context-replay.md) proposes typed lifecycle records and same-store atomic event/state persistence, bounded deterministic context, offline evidence replay and restore. It does not change existing runtime authority or claim M4 implemented. Legacy M3 records remain explicitly partial evidence, not reconstructed full ledger history. M4 implementation NOT RUN.
