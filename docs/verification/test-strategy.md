@@ -40,3 +40,5 @@ M4.2a2 [ledger persistence](m4-ledger-persistence.md) merged and verified. M4.2b
 M4.2b1 [atomic dispatch and terminal](m4-ledger-atomic.md) merged and verified. M4.2b2 [atomic recovery and reconciliation](m4-ledger-recovery.md) candidate; executor composition NOT RUN.
 
 M4.2b2 [atomic recovery and reconciliation](m4-ledger-recovery.md) merged and verified. M4.2b3 [controlled executor ledger](m4-ledger-executor.md) candidate; full composed acceptance and remaining M4 gates NOT RUN.
+
+M4.2b3 [controlled executor ledger](m4-ledger-executor.md) merged and verified. M4.2c [composed integration matrix](m4-ledger-integration.md) candidate; context packing, replay, backup/restore and milestone acceptance NOT RUN.

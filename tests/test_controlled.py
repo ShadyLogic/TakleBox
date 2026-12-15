@@ -47,6 +47,8 @@ from taklebox.core.engine import (
     fixture_input_bound,
     run_controlled,
 )
+from taklebox.core.ledger import EventKind, EventReason
+from taklebox.core.ledger_run import LedgerCoverage
 from taklebox.core.policy import (
     ActionEffect,
     ActionScope,
@@ -742,6 +744,8 @@ _MANAGED_REGISTRY = ToolRegistry.build((ToolDescriptor(_MANAGED_REF, _MANAGED_SC
 
 
 class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
+    ledger_enabled = False
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -765,6 +769,9 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
                 case.intents.append(intent)
                 case.assertEqual(len(case.reviews), 1)
                 case.assertEqual(intent.action_digest, case.reviews[0].digest())
+                if case.ledger_enabled:
+                    events = case.state.query_ledger_events(case.scope, case.run_id)
+                    case.assertEqual(events[-1].kind, EventKind.DISPATCH_INTENT)
                 if case.fail_resolution:
                     raise CredentialError(case.value.value)
                 value = super().resolve(scope, reference)
@@ -787,6 +794,7 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
         alias = _MANAGED_REGISTRY.entries[0].alias
         self.proposal = ToolProposal("call-1", alias, proposal().arguments)
         self.provider = Provider((self.proposal,))
+        self.run_id = "run"
         selection = FixtureGrant(_MANAGED_REF, ("token",))
         self.target = FixtureTarget("alpha", "synthetic", self.transport, (selection,))
 
@@ -822,6 +830,7 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
     async def execute(self, approver: Approver | None = None) -> None:
         scope = replace(
             SCOPE,
+            run_id=self.run_id,
             snapshot_digest=registry_digest(_MANAGED_REGISTRY),
             state_version=str(self.state.load(self.scope).version),
         )
@@ -834,10 +843,11 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
             self.target,
             lambda: (policy, _MANAGED_REGISTRY),
             "lookup",
-            context(),
+            replace(context(), run_id=self.run_id),
             input_bound=fixture_input_bound,
             approve=self.approve if approver is None else approver,
-            state_store=self.state,
+            state_store=None if self.ledger_enabled else self.state,
+            ledger_store=self.state if self.ledger_enabled else None,
             secret_store=self.secrets,
         )
 
@@ -914,6 +924,7 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
                 if replacement:
                     self.secrets.put(self.secret_scope, self.value)
                 self.provider = Provider((self.proposal,))
+                self.run_id = f"restart:{replacement}"
                 await self.execute()
                 self.assertEqual(self.report.stop, StopReason.DENIED)
                 self.assertEqual(self.provider.requests[0].tools, ())
@@ -962,6 +973,8 @@ _CAPTURE_RESULT = JsonObject(
 
 
 class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
+    ledger_enabled = False
+
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -993,6 +1006,18 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                     raise StateError("synthetic capture commit failure")
                 return super().commit(intent, terminal, delta)
 
+            def commit_ledger(
+                self,
+                intent: DispatchIntent,
+                terminal: TerminalRecord,
+                delta: StateDelta,
+                *,
+                invoked_at: datetime | None = None,
+            ) -> StateSnapshot:
+                if case.fail_commit and not delta.empty:
+                    raise StateError("synthetic capture commit failure")
+                return super().commit_ledger(intent, terminal, delta, invoked_at=invoked_at)
+
         self.state = ObservedState(self.path)
         self.addCleanup(self.state.close)
         self.journal_samples: list[bytes] = []
@@ -1015,6 +1040,9 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                 if tool == REF:
                     (intent,) = case.state.unresolved(case.scope)
                     case.capture_intents.append(intent)
+                    if case.ledger_enabled:
+                        events = case.state.query_ledger_events(case.scope, "run")
+                        case.assertEqual(events[-1].kind, EventKind.DISPATCH_INTENT)
                     data: dict[str, JsonValue] = {
                         "ready": True,
                         "token": case.value.value,
@@ -1056,6 +1084,9 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                         assert terminal is not None
                         case.assertEqual(terminal.outcome.evidence, EvidenceLevel.APPLICATION)
                         case.assertEqual(case.state.unresolved(case.scope), ())
+                        if case.ledger_enabled:
+                            events = case.state.query_ledger_events(case.scope, "run")
+                            case.assertEqual(events[-1].kind, EventKind.COMMITTED)
                         case.assertIn(_MANAGED_REF, {tool.ref for tool in request.tools})
                     await asyncio.sleep(0.02)
                 return await super().generate(request)
@@ -1106,7 +1137,8 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
             BudgetLimits(min_dispatch_interval=0.001),
             input_bound=fixture_input_bound,
             approve=self.approve,
-            state_store=self.state,
+            state_store=None if self.ledger_enabled else self.state,
+            ledger_store=self.state if self.ledger_enabled else None,
             secret_store=self.secrets,
             application_contracts=(contract,),
         )
@@ -1272,3 +1304,81 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.report.dispatched, 0)
         self.assertEqual(self.reviews, [])
         self.assertEqual(self.transport.calls, [])
+
+
+class LedgerManagedControlledTests(ManagedControlledTests):
+    """Run the same credential safety assertions against the explicit ledger port."""
+
+    ledger_enabled = True
+
+    async def test_ledger_local_refusal_has_no_invocation(self) -> None:
+        self.seed()
+        self.fail_resolution = True
+        await self.execute()
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.STOPPED)
+        events = self.state.query_ledger_events(self.scope, self.run_id)
+        self.assertNotIn(EventKind.INVOCATION_OBSERVED, {event.kind for event in events})
+        committed = events[-2]
+        self.assertEqual(committed.kind, EventKind.COMMITTED)
+        assert committed.outcome is not None
+        self.assertEqual(committed.outcome.status, ExecutionStatus.DENIED)
+        self.assertEqual(committed.outcome.evidence, EvidenceLevel.NONE)
+        self.assertEqual(self.state.read_ledger_baseline(self.scope, self.run_id).version, 1)
+        self.assertEqual(self.state.load(self.scope).version, 1)
+        self.assertEqual(self.transport.calls, [])
+
+
+class LedgerCaptureControlledTests(CaptureControlledTests):
+    """Repeat capture, use, rollback and canary tests with ledger recording enabled."""
+
+    ledger_enabled = True
+
+    async def test_ledger_committed_capture_and_use_versions(self) -> None:
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.STOPPED)
+        baseline = self.state.read_ledger_baseline(self.scope, "run")
+        self.assertEqual(baseline.version, 0)
+        events = self.state.query_ledger_events(self.scope, "run")
+        commits = [event for event in events if event.kind == EventKind.COMMITTED]
+        self.assertEqual(len(commits), 2)
+        for event, version, evidence in zip(
+            commits,
+            (0, 1),
+            (EvidenceLevel.APPLICATION, EvidenceLevel.PROTOCOL),
+            strict=True,
+        ):
+            assert event.binding is not None
+            assert event.outcome is not None
+            self.assertEqual(event.binding.state_version, version)
+            self.assertEqual(event.outcome.evidence, evidence)
+            self.assertEqual(event.outcome.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(events[-1].reason, EventReason.COMPLETE)
+        self.assertEqual(self.state.load(self.scope).version, 1)
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        self.assertFalse(self.value.value in repr(events), "canary in ledger events")
+
+    async def test_ledger_orphan_recovery_retains_original_unknown(self) -> None:
+        self.fail_commit = True
+        await self.execute()
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.INCOMPLETE)
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        (intent,) = self.state.unresolved(self.scope)
+        events = self.state.query_ledger_events(self.scope, "run")
+        self.assertEqual(events[-1].kind, EventKind.DISPATCH_INTENT)
+        self.assertIsNone(self.state.read_terminal(intent.key))
+        reference = self.secrets.current(self.secret_scope)
+        self.assertFalse(self.state.load(self.scope).contains_references((reference,)))
+        self.provider.requests.clear()
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.NOT_STARTED)
+        self.assertEqual(self.provider.requests, [])
+        recovered = self.state.query_ledger_events(self.scope, "run")
+        self.assertEqual(recovered[:-2], events)
+        self.assertEqual(recovered[-2].kind, EventKind.RECOVERED_UNKNOWN)
+        self.assertEqual(recovered[-2].source_sequence, events[-1].sequence)
+        self.assertEqual(recovered[-1].kind, EventKind.RUN_STOPPED)
+        self.assertEqual(self.state.unresolved(self.scope), (intent,))
+        self.assertEqual(self.transport.calls, [REF])
+        self.assert_no_canary()
