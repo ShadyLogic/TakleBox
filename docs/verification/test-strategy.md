@@ -46,3 +46,5 @@ M4.2b3 [controlled executor ledger](m4-ledger-executor.md) merged and verified. 
 M4.2c [composed integration matrix](m4-ledger-integration.md) merged and verified. M4.3a [pure context packer](m4-context-packer.md) candidate; trusted accounting/window and executor composition NOT RUN.
 
 M4.3a [pure context packer](m4-context-packer.md) merged and verified. M4.3b [trusted input accounting](m4-input-accounting.md) candidate; executor composition and cumulative budget verification NOT RUN.
+
+M4.3b [trusted input accounting](m4-input-accounting.md) merged and verified. M4.3c [bounded executor context](m4-context-executor.md) candidate; offline replay, backup/restore and M4 acceptance NOT RUN.

@@ -3,10 +3,12 @@
 import asyncio
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from taklebox.core.approval import OperatorDecision
+from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionStatus,
@@ -16,6 +18,7 @@ from taklebox.core.contracts import (
     JsonObject,
     OperationContext,
     ProviderCapabilities,
+    ProviderInputAccounting,
     RawToolResult,
     TokenUsage,
     ToolDescriptor,
@@ -27,6 +30,7 @@ from taklebox.core.engine import (
     RunCancelled,
     RunReport,
     StopReason,
+    _context_size,
     fixture_input_bound,
     run_controlled,
 )
@@ -50,15 +54,28 @@ REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
 ALIAS = REGISTRY.entries[0].alias
 SCOPE = StateScope("agent", "fixture", "target")
 PROPOSAL = ToolProposal("untrusted-call-canary", ALIAS, JsonObject())
+_DEFAULT_LIMITS = BudgetLimits()
 
 
 class Provider:
     def __init__(self, proposals: tuple[ToolProposal, ...] = (PROPOSAL,)) -> None:
         self.proposals = proposals
         self.requests: list[InferenceRequest] = []
+        self.accounted: list[InferenceRequest] = []
+        self.window = 1048576
 
     async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
         return ProviderCapabilities(True)
+
+    @staticmethod
+    def bound(request: InferenceRequest) -> int:
+        # Synthetic serializer and fixed framing; never assume this for a real provider.
+        size = _context_size(list(request.messages), request.tools) + len(request.options.text)
+        return fixture_input_bound(size)
+
+    async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting | None:
+        self.accounted.append(request)
+        return ProviderInputAccounting(True, self.window, self.bound(request))
 
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         self.requests.append(request)
@@ -114,6 +131,7 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         *,
         require_approval: bool = False,
         decision: OperatorDecision = OperatorDecision.APPROVE,
+        limits: BudgetLimits = _DEFAULT_LIMITS,
     ) -> RunReport:
         scope = ActionScope(
             "operator",
@@ -125,7 +143,7 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
             "int",
             str(self.store.load(SCOPE).version),
         )
-        policy = PolicySnapshot(
+        self.policy = PolicySnapshot(
             scope,
             (PolicyGrant(REF, SCOPE.destination, ActionEffect.READ_ONLY, not require_approval),),
         )
@@ -136,9 +154,10 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         return await run_controlled(
             provider,
             FixtureTarget(SCOPE.server_id, SCOPE.destination, transport),
-            lambda: (policy, REGISTRY),
+            lambda: (self.policy, REGISTRY),
             "untrusted-objective-canary",
             OperationContext("run", "fixture", asyncio.get_running_loop().time() + 5),
+            limits,
             input_bound=fixture_input_bound,
             approve=approve,
             ledger_store=self.store,
@@ -153,6 +172,9 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls, 1)
         self.assertEqual(report.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
         self.assertEqual(len(provider.requests), 2)
+        self.assertEqual(len(provider.accounted), 2)
+        for request, accounted in zip(provider.requests, provider.accounted, strict=True):
+            self.assertIs(request, accounted)
         history = self.store.query_ledger_events(SCOPE, "run")
         self.assertEqual(
             tuple(event.kind for event in history),
@@ -333,3 +355,133 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-2].kind, EventKind.REFUSED)
         self.assertEqual(events[-2].reason, EventReason.DUPLICATE)
         self.assertNotIn(b"canary", self.path.read_bytes())
+
+    async def test_missing_accounting_never_generates(self) -> None:
+        class UnsupportedProvider(Provider):
+            async def account_input(self, request: InferenceRequest) -> None:
+                return None
+
+        provider = UnsupportedProvider()
+        transport = Transport()
+        report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.PROVIDER)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_mandatory_overflow_never_generates(self) -> None:
+        provider = Provider()
+        provider.window = 1
+        transport = Transport()
+        report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_byte_overflow_precedes_accounting(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        report = await self._run(
+            provider,
+            transport,
+            limits=BudgetLimits(max_context_bytes=1),
+        )
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.accounted, [])
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_token_window_repacking_retains_latest_complete_pair(self) -> None:
+        second = ToolProposal("next", ALIAS, JsonObject())
+
+        class NarrowProvider(Provider):
+            async def account_input(
+                self, request: InferenceRequest
+            ) -> ProviderInputAccounting | None:
+                if len(self.requests) == 1:
+                    self.window = self.bound(request) + request.token_budget
+                return await super().account_input(request)
+
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                await asyncio.sleep(0.01)
+                result = await super().generate(request)
+                if len(self.requests) == 2:
+                    return InferenceResult(
+                        request.context,
+                        FinishReason.TOOL_CALLS,
+                        proposals=(second,),
+                    )
+                return result
+
+        provider = NarrowProvider()
+        transport = Transport()
+        limits = BudgetLimits(max_output_tokens=64, min_dispatch_interval=0.001)
+        report = await self._run(provider, transport, limits=limits)
+        self.assertEqual(report.stop, StopReason.COMPLETE)
+        self.assertEqual(transport.calls, 2)
+        self.assertEqual(report.omitted_context_sources, (1,))
+        self.assertEqual(len(provider.requests), 3)
+        self.assertGreater(len(provider.accounted), len(provider.requests))
+        self.assertIs(provider.requests[-1], provider.accounted[-1])
+        self.assertEqual(provider.requests[-1].messages[-1].tool_call_id, second.call_id)
+        self.assertEqual(len(provider.requests[-1].messages), 4)
+        for request in provider.requests:
+            self.assertLessEqual(provider.bound(request) + request.token_budget, provider.window)
+        assert report.budget is not None
+        self.assertEqual(
+            report.budget.reserved_input_tokens,
+            sum(provider.bound(request) for request in provider.requests),
+        )
+        self.assertEqual(report.budget.reserved_output_tokens, 3 * 64)
+
+    async def test_cumulative_budget_does_not_refund(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        limits = BudgetLimits(max_total_tokens=1000, max_output_tokens=64)
+        report = await self._run(provider, transport, limits=limits)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(transport.calls, 1)
+        assert report.budget is not None
+        self.assertEqual(report.budget.stop, BudgetStop.TOKENS)
+        self.assertEqual(report.budget.reserved_input_tokens, provider.bound(provider.requests[0]))
+
+    async def test_policy_changed_during_accounting_never_generates(self) -> None:
+        provider = Provider()
+        original_account = provider.account_input
+
+        async def change(request: InferenceRequest) -> ProviderInputAccounting | None:
+            self.policy = replace(self.policy, grants=())
+            return await original_account(request)
+
+        transport = Transport()
+        with patch.object(provider, "account_input", side_effect=change):
+            report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_cancellation_during_accounting_never_generates(self) -> None:
+        entered = asyncio.Event()
+
+        class SlowProvider(Provider):
+            async def account_input(
+                self, request: InferenceRequest
+            ) -> ProviderInputAccounting | None:
+                entered.set()
+                await asyncio.sleep(10)
+                return await super().account_input(request)
+
+        provider = SlowProvider()
+        transport = Transport()
+        task = asyncio.create_task(self._run(provider, transport))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with self.assertRaises(RunCancelled) as caught:
+            await task
+        self.assertEqual(caught.exception.report.stop, StopReason.CANCELLED)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)

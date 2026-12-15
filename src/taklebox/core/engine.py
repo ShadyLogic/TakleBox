@@ -9,6 +9,8 @@ from enum import StrEnum
 from taklebox.core.application import ApplicationContract
 from taklebox.core.approval import ApprovalBook, ApprovalCheck, ApprovalRecord, OperatorDecision
 from taklebox.core.budget import BudgetError, BudgetLimits, BudgetStop, BudgetUsage, RunBudget
+from taklebox.core.context_packer import ContextError, ContextPair, project_verified_state
+from taklebox.core.context_request import prepare_context
 from taklebox.core.contracts import (
     Effect,
     EvidenceLevel,
@@ -27,6 +29,7 @@ from taklebox.core.contracts import (
     ToolRef,
 )
 from taklebox.core.credentials import CredentialError, ManagedProjection, SecretRef, SecretScope
+from taklebox.core.input_accounting import AccountingError, AccountingStop
 from taklebox.core.ledger import EventKind, EventReason
 from taklebox.core.ledger_run import LedgerCoverage, LedgerRun, LedgerStateStore
 from taklebox.core.policy import (
@@ -107,6 +110,7 @@ class RunReport:
     final_text: str = field(default="", repr=False)
     budget: BudgetUsage | None = None
     ledger_coverage: LedgerCoverage = LedgerCoverage.NON_LEDGER
+    omitted_context_sources: tuple[int, ...] = ()
 
 
 class RunCancelled(asyncio.CancelledError):
@@ -290,6 +294,7 @@ async def run_controlled(
     ledger_store: LedgerStateStore | None = None,
     secret_store: SecretStore | None = None,
     application_contracts: tuple[ApplicationContract, ...] = (),
+    context_facts: tuple[str, ...] = (),
 ) -> RunReport:
     """Compose the same controlled path, with explicit opt-in durable ledger evidence."""
     coverage = LedgerCoverage.NON_LEDGER
@@ -319,6 +324,8 @@ async def run_controlled(
     ledger_run: LedgerRun | None = None
     invoked_at: datetime | None = None
     messages = [Message(Role.USER, objective)]
+    history: list[ContextPair] = []
+    omitted_sources: set[int] = set()
     seen: set[str] = set()
     selections = {entry.ref: entry.result_fields for entry in target.result_fields}
 
@@ -348,7 +355,15 @@ async def run_controlled(
                 if stop not in (StopReason.UNCERTAIN, StopReason.CANCELLED):
                     stop = StopReason.DENIED
                 text = ""
-        return RunReport(stop, tuple(outcomes), dispatched, text, usage, durable)
+        return RunReport(
+            stop,
+            tuple(outcomes),
+            dispatched,
+            text,
+            usage,
+            durable,
+            tuple(sorted(omitted_sources)),
+        )
 
     def refusal(
         operation: OperationContext,
@@ -446,25 +461,88 @@ async def run_controlled(
             except (PolicyError, RegistryError, StateError):
                 return report(StopReason.DENIED)
             exposed = {tool.alias: tool for tool in projected}
-            size = _context_size(messages, projected)
-            budget.check_context(size)
-            deadline = budget.reserve_inference(
-                context_bytes=size,
-                input_token_bound=input_bound(size),
-                output_tokens=limits.max_output_tokens,
-            )
-            turn = budget.usage().turns
-            inference = operation(f"inference:{turn}", deadline)
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await provider.generate(
-                        InferenceRequest(
-                            inference,
-                            tuple(messages),
-                            projected,
-                            token_budget=limits.max_output_tokens,
-                        )
+            mandatory = tuple(messages)
+            turn = budget.usage().turns + 1
+            if ledger_run is not None:
+                if snapshot is None:
+                    return report(StopReason.DENIED)
+                deadline = min(budget.deadline, budget.check() + limits.request_timeout)
+                inference = operation(f"inference:{turn}", deadline)
+                try:
+                    mandatory += (project_verified_state(snapshot, snapshot.scope, context_facts),)
+                    packed, request, accounted = await prepare_context(
+                        provider,
+                        inference,
+                        mandatory,
+                        projected,
+                        tuple(history),
+                        max_bytes=limits.max_context_bytes,
+                        output_tokens=limits.max_output_tokens,
                     )
+                except ContextError:
+                    return report(StopReason.LIMIT)
+                except AccountingError as error:
+                    stop = (
+                        StopReason.TIMEOUT
+                        if error.reason == AccountingStop.DEADLINE
+                        else StopReason.PROVIDER
+                    )
+                    reason = (
+                        EventReason.TIMEOUT if stop == StopReason.TIMEOUT else EventReason.PROVIDER
+                    )
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, reason)
+                    return report(stop)
+                # Accounting is an await; no stale projection may cross generation.
+                _check_cancellation()
+                fresh_policy, fresh_registry = current()
+                if (
+                    fresh_policy != policy
+                    or fresh_registry != registry
+                    or checked_state(snapshot.scope, policy.scope.state_version) != snapshot
+                ):
+                    return report(StopReason.DENIED, reason=EventReason.STALE)
+                fresh_projection = _project_controlled(
+                    fresh_policy, fresh_registry, target, snapshot, secret_store
+                )
+                if fresh_projection != (projected, bindings):
+                    return report(StopReason.DENIED, reason=EventReason.STALE)
+                if loop.time() >= deadline:
+                    return report(StopReason.TIMEOUT)
+                budget.reserve_inference(
+                    context_bytes=packed.context_bytes,
+                    input_token_bound=accounted.input_tokens,
+                    output_tokens=accounted.output_tokens,
+                )
+                retained = set(packed.retained_sources)
+                history = [pair for pair in history if pair.source in retained]
+                omitted_sources.update(packed.omitted_sources)
+            else:
+                size = _context_size(messages, projected)
+                budget.check_context(size)
+                deadline = budget.reserve_inference(
+                    context_bytes=size,
+                    input_token_bound=input_bound(size),
+                    output_tokens=limits.max_output_tokens,
+                )
+                inference = operation(f"inference:{turn}", deadline)
+                try:
+                    request = InferenceRequest(
+                        inference,
+                        tuple(messages),
+                        projected,
+                        token_budget=limits.max_output_tokens,
+                    )
+                except Exception:
+                    charge_error()
+                    return report(StopReason.PROVIDER)
+            try:
+                _check_cancellation()
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                async with asyncio.timeout_at(deadline):
+                    result = await provider.generate(request)
+                if loop.time() >= deadline:
+                    raise TimeoutError
             except TimeoutError:
                 charge_error()
                 if ledger_run is not None:
@@ -512,6 +590,10 @@ async def run_controlled(
             tool = exposed.get(proposal.alias)
             if tool is None:
                 return refusal(pending, ExecutionStatus.DENIED, reason=EventReason.UNKNOWN_TOOL)
+            if ledger_run is not None:
+                # Bound retained duplicate-detection metadata independently of packed history.
+                if len(proposal.call_id) > 1024 or _size(proposal.call_id) > 1024:
+                    return refusal(pending, ExecutionStatus.INVALID)
             if proposal.call_id in seen:
                 return refusal(pending, ExecutionStatus.INVALID, reason=EventReason.DUPLICATE)
             if not validate_arguments(proposal.arguments, tool.schema):
@@ -571,8 +653,11 @@ async def run_controlled(
                     else EventKind.POLICY_ALLOWED
                 )
                 ledger_run.action_event(kind)
+            if ledger_run is not None and len(result.text) > limits.max_context_bytes:
+                return report(StopReason.LIMIT)
             assistant = Message(Role.ASSISTANT, result.text, (proposal,))
-            budget.check_context(_context_size([*messages, assistant], projected))
+            # A new pair must fit mandatory material; older optional pairs may be evicted.
+            budget.check_context(_context_size([*mandatory, assistant], projected))
             budget.check_dispatch()
             _check_cancellation()
             approval_record: ApprovalRecord | None = None
@@ -794,8 +879,11 @@ async def run_controlled(
                 charge_error()
                 return report(StopReason.REJECTED)
             budget.record_success()
-            messages.append(assistant)
-            messages.append(Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
+            result_message = Message(Role.TOOL, rendered, tool_call_id=proposal.call_id)
+            if ledger_run is not None:
+                history.append(ContextPair(turn, assistant, result_message, outcome.status))
+            else:
+                messages.extend((assistant, result_message))
     except BudgetError as error:
         return report(_budget_stop(error))
     except asyncio.CancelledError:

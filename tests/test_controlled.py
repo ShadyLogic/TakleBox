@@ -31,6 +31,7 @@ from taklebox.core.contracts import (
     JsonValue,
     OperationContext,
     ProviderCapabilities,
+    ProviderInputAccounting,
     RawToolResult,
     TokenUsage,
     ToolDescriptor,
@@ -44,6 +45,7 @@ from taklebox.core.engine import (
     FixtureTarget,
     RunCancelled,
     StopReason,
+    _context_size,
     fixture_input_bound,
     run_controlled,
 )
@@ -94,6 +96,11 @@ class Provider:
 
     async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
         return ProviderCapabilities(True)
+
+    async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting:
+        # Synthetic serializer plus fixed framing/output-option overhead; not a real tokenizer.
+        size = _context_size(list(request.messages), request.tools) + len(request.options.text)
+        return ProviderInputAccounting(True, 1048576, fixture_input_bound(size))
 
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         self.requests.append(request)
@@ -1141,6 +1148,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
             ledger_store=self.state if self.ledger_enabled else None,
             secret_store=self.secrets,
             application_contracts=(contract,),
+            context_facts=("ready",) if self.ledger_enabled else (),
         )
 
     def assert_no_canary(self, output: str = "") -> None:
@@ -1357,6 +1365,24 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
         self.assertEqual(self.state.load(self.scope).version, 1)
         self.assertEqual(self.state.unresolved(self.scope), ())
         self.assertFalse(self.value.value in repr(events), "canary in ledger events")
+        before = JsonObject(self.provider.requests[0].messages[1].text).to_mapping()
+        after = JsonObject(self.provider.requests[1].messages[1].text).to_mapping()
+        self.assertEqual(before["version"], 0)
+        self.assertEqual(before["facts"], [])
+        self.assertEqual(after["version"], 1)
+        self.assertEqual(
+            after["facts"],
+            [
+                {
+                    "name": "ready",
+                    "value": True,
+                    "source": {
+                        "run": self.capture_intents[0].key.run_id,
+                        "action": self.capture_intents[0].key.action_id,
+                    },
+                }
+            ],
+        )
 
     async def test_ledger_orphan_recovery_retains_original_unknown(self) -> None:
         self.fail_commit = True
