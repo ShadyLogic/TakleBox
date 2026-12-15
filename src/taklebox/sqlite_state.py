@@ -3,6 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from taklebox._state_codec import (
@@ -16,7 +17,7 @@ from taklebox._state_codec import (
     encode_terminal,
     scope_key,
 )
-from taklebox.core.contracts import ExecutionStatus
+from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionStatus
 from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
@@ -257,6 +258,47 @@ class SQLiteStateStore:
                 )
                 if intent.scope != scope or unknown_without_terminal:
                     raise StateError("unresolved intent mismatch")
+                intents.append(intent)
+            return tuple(intents)
+
+    def recover(self, scope: StateScope, observed_at: datetime) -> tuple[DispatchIntent, ...]:
+        """Conservative restart recovery; requires exclusive trusted serial ownership."""
+        with self._transaction():
+            snapshot = self._load(scope)
+            rows = self._db.execute(
+                "SELECT run_id, action_id FROM action_records "
+                "WHERE scope = ? AND status IN ('PENDING','UNKNOWN') ORDER BY sequence",
+                (scope_key(scope),),
+            ).fetchall()
+            intents = []
+            for run, action in rows:
+                intent, status, terminal = self._stored_intent(ActionKey(run, action))
+                if intent.scope != scope or intent.expected_version != snapshot.version:
+                    raise StateError("recovery state mismatch")
+                if status == ExecutionStatus.UNKNOWN.value:
+                    if terminal is None:
+                        raise StateError("missing unknown terminal")
+                elif status == "PENDING":
+                    outcome = ExecutionOutcome(
+                        intent.context, ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None
+                    )
+                    recovered = TerminalRecord(intent.key, outcome, observed_at)
+                    delta = StateDelta()
+                    if apply_terminal(snapshot, intent, recovered, delta) != snapshot:
+                        raise StateError("recovery cannot advance state")
+                    payload = encode_terminal(recovered)
+                    if decode_terminal(payload) != recovered:
+                        raise StateError("invalid recovery encoding")
+                    result = self._db.execute(
+                        "UPDATE action_records SET status = 'UNKNOWN', terminal = ?, "
+                        "delta = ?, state_version = ? "
+                        "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
+                        (payload, encode_delta(delta), snapshot.version, run, action),
+                    )
+                    if result.rowcount != 1:
+                        raise StateError("recovery record conflict")
+                else:
+                    raise StateError("unexpected recovery status")
                 intents.append(intent)
             return tuple(intents)
 

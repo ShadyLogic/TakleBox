@@ -1,6 +1,6 @@
 # M3.4c application evidence and capture integration
 
-Date: 2026-12-15. Status: candidate, R07-R09 partial; candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #38, R07-R09 partial.
 
 Baseline 3ef3f9824bd0a272682bf6e87ece48102903bb0e, [CI 49598106129](https://github.com/ShadyLogic/TakleBox/actions/runs/49598106129) PASS. See [M3.4b receipt](m3-managed-executor.md), [ADR 0004](../decisions/0004-credentials-state.md).
 
@@ -10,11 +10,15 @@ Optional CapturePlan requires state/store, exact scope/source and an existing no
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Capture then use | Real temporary SQLite reference and fact commit before next projection and result; exact reviewed managed use in same run | NOT RUN |
-| Failure | Ambiguous, contradictory and known-value echo responses stop UNKNOWN, no reference or state advance | NOT RUN |
-| Rejection | Verified no-effect rejection commits terminal without capture or state advance | NOT RUN |
-| Atomicity | Inject commit failure after store put, orphan not committed, pending blocks next run | NOT RUN |
-| Authorization | Missing managed target grant and stale integration version prevent review/send | NOT RUN |
-| Regression | Prior SDK, policy, budget and executor tests | NOT RUN |
+| Capture then use | Real temporary SQLite reference and fact commit before next projection and result; exact reviewed managed use in same run | PASS |
+| Failure | Ambiguous, contradictory and known-value echo responses stop UNKNOWN, no reference or state advance | PASS |
+| Rejection | Verified no-effect rejection commits terminal without capture or state advance | PASS |
+| Atomicity | Inject commit failure after store put, orphan not committed, pending blocks next run | PASS |
+| Authorization | Missing managed target grant and stale integration version prevent review/send | PASS |
+| Regression | Prior SDK, policy, budget and executor tests | PASS |
 
 Static review and line-length checks only. Local pinned Ruff and locked tests unavailable; hosted Python 3.12/uv 0.10.0 locked CI required. No live service, production vault, crash/reconciliation or comprehensive canary guarantee. M3.5 and M3.6 remain required.
+
+## Final M3.4c receipt
+
+PR #38 corrected head d289066d1a73fab782401d0ec150cf932387c193 [CI 49600306875](https://github.com/ShadyLogic/TakleBox/actions/runs/49600306875) PASS; integrated dev cb31f92b088db2da34e662ee0f7adbe843b8cd99 [CI 49600537771](https://github.com/ShadyLogic/TakleBox/actions/runs/49600537771) PASS. Both jobs, zero file differences, 160 tests/323 subtests, strict mypy 44 files, Ruff and both audits PASS. Original CI 49599977184 failed only test import ordering; corrected before merge.

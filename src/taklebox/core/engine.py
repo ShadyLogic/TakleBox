@@ -379,6 +379,10 @@ async def run_controlled(
                     scope = StateScope(policy.scope.agent_id, target.server_id, target.destination)
                     if run_scope is not None and run_scope != scope:
                         return report(StopReason.DENIED)
+                    if run_scope is None:
+                        # Only at new-run entry, never during an active dispatch.
+                        if state_store.recover(scope, datetime.now(UTC)):
+                            return report(StopReason.DENIED)
                     run_scope = scope
                     snapshot = checked_state(scope, policy.scope.state_version)
                     if any(item.scope != scope for item in application_contracts):

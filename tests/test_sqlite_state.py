@@ -1,6 +1,8 @@
 """Local temporary SQLite contract and transaction failure tests."""
 
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -8,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from taklebox._state_codec import encode_intent
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionOutcome,
@@ -203,3 +206,109 @@ class SQLiteStateTests(unittest.TestCase):
             self.store.unresolved(SCOPE)
         with self.assertRaises(StateError):
             self.store.commit(intent, _success(intent), DELTA)
+
+    def test_recovery_preserves_original_intent_and_unknown_terminal(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self.store.begin(intent)
+        other_scope = replace(SCOPE, agent_id="other")
+        other_intent = _intent(self.store.load(other_scope), "other", "other")
+        self.store.begin(other_intent)
+        self.store.close()
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            observed = NOW + timedelta(seconds=1)
+            self.assertEqual(reopened.recover(SCOPE, observed), (intent,))
+            terminal = reopened.read_terminal(intent.key)
+            assert terminal is not None
+            self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+            self.assertEqual(terminal.outcome.evidence, EvidenceLevel.NONE)
+            self.assertEqual(terminal.outcome.context, intent.context)
+            self.assertEqual(terminal.observed_at, observed)
+            self.assertEqual(reopened.load(SCOPE), initial)
+            self.assertIsNone(reopened.read_terminal(other_intent.key))
+            self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+            with self.assertRaises(StateError):
+                reopened.commit(intent, _success(intent), DELTA)
+            with self.assertRaises(StateError):
+                reopened.begin(_intent(initial, "next", "next"))
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.recover(SCOPE, NOW + timedelta(seconds=2)), (intent,))
+            self.assertEqual(reopened.read_terminal(intent.key), terminal)
+            self.assertEqual(reopened.load(SCOPE), initial)
+
+    def test_recovery_conflict_rolls_back_and_remains_blocked(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self.store.begin(intent)
+        with self.assertRaises(StateError):
+            self.store.recover(SCOPE, NOW - timedelta(seconds=1))
+        self.assertIsNone(self.store.read_terminal(intent.key))
+        self.assertEqual(self.store.unresolved(SCOPE), (intent,))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER recover_abort BEFORE UPDATE ON action_records "
+                "BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.recover(SCOPE, NOW + timedelta(seconds=1))
+        self.assertIsNone(self.store.read_terminal(intent.key))
+        self.assertEqual(self.store.load(SCOPE), initial)
+        self.assertEqual(self.store.unresolved(SCOPE), (intent,))
+
+    def test_abrupt_process_exit_at_three_dispatch_boundaries(self) -> None:
+        # Child uses only synthetic intent, local marker and SQLite; no external send.
+        script = """
+import os
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+from taklebox._state_codec import decode_intent
+from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionStatus
+from taklebox.core.state import StateDelta, TerminalRecord
+from taklebox.sqlite_state import SQLiteStateStore
+
+path, encoded, phase, marker = sys.argv[1:]
+store = SQLiteStateStore(Path(path))
+intent = decode_intent(encoded)
+store.begin(intent)
+if phase != "before_send":
+    Path(marker).write_text("synthetic send", encoding="utf-8")
+if phase == "after_commit":
+    outcome = ExecutionOutcome(
+        intent.context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+    )
+    terminal = TerminalRecord(intent.key, outcome, intent.created_at + timedelta(seconds=1))
+    store.commit(intent, terminal, StateDelta())
+os._exit(0)
+"""
+        for phase in ("before_send", "after_send", "after_commit"):
+            with self.subTest(phase=phase):
+                path = self.path.with_name(f"{phase}.sqlite3")
+                marker = path.with_suffix(".marker")
+                initial = StateSnapshot(SCOPE)
+                intent = _intent(initial)
+                args = [
+                    sys.executable,
+                    "-c",
+                    script,
+                    str(path),
+                    encode_intent(intent),
+                    phase,
+                    str(marker),
+                ]
+                subprocess.run(args, check=True, timeout=10, capture_output=True)
+                self.assertEqual(marker.exists(), phase != "before_send")
+                with closing(SQLiteStateStore(path)) as reopened:
+                    observed = NOW + timedelta(seconds=2)
+                    blocked = reopened.recover(SCOPE, observed)
+                    terminal = reopened.read_terminal(intent.key)
+                    assert terminal is not None
+                    if phase == "after_commit":
+                        self.assertEqual(blocked, ())
+                        self.assertEqual(terminal.outcome.status, ExecutionStatus.SUCCESS)
+                    else:
+                        self.assertEqual(blocked, (intent,))
+                        self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+                        self.assertEqual(terminal.outcome.evidence, EvidenceLevel.NONE)
+                    self.assertEqual(reopened.load(SCOPE), initial)
