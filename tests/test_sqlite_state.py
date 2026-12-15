@@ -470,7 +470,6 @@ os._exit(0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_runs").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_events").fetchone(), (0,))
 
-
     def test_schema_v2_migration_preserves_exact_legacy_rows(self) -> None:
         intent = _intent(self.store.load(SCOPE))
         unknown = self._unknown(intent)
@@ -562,9 +561,7 @@ os._exit(0)
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(
-                db.execute(
-                    "SELECT name FROM sqlite_master WHERE name = 'ledger_runs'"
-                ).fetchall(),
+                db.execute("SELECT name FROM sqlite_master WHERE name = 'ledger_runs'").fetchall(),
                 [],
             )
 

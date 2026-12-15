@@ -27,4 +27,4 @@ Status as of 2026-12-15: Phase 0 recorded; [M0 accepted and promoted](../verific
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-M4.1a PR #46 merged; candidate and integrated CI PASS both jobs and zero differences. M4.1b PR #47 merged; candidate and integrated CI PASS both jobs and zero differences. Review M4.2a1 [SQLite v3 migration](../verification/m4-sqlite-migration.md); after integrated verification proceed to M4.2a2 bounded append/query. No live credentials or deployment.
+M4.1b PR #47 merged; candidate and integrated CI PASS both jobs and zero differences. Review M4.2a1 [SQLite v3 migration](../verification/m4-sqlite-migration.md); after integrated verification proceed to M4.2a2 bounded append/query. No live credentials or deployment.
