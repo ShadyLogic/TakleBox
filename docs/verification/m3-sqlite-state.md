@@ -1,6 +1,6 @@
 # M3.3b SQLite durable state and intent
 
-Date: 2026-12-15. Status: candidate; R08/R09 partial, candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #35; R08/R09 partial.
 
 Baseline bc89233fc776fd4a48c939dbeccfbd6595601cec, [CI 49588745765](https://github.com/ShadyLogic/TakleBox/actions/runs/49588745765) PASS; [M3.3a receipt](m3-state-contracts.md) records exact candidate and integration.
 
@@ -14,10 +14,14 @@ Limits: serialized records contain only trusted metadata and typed facts/referen
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Persistence | Close/reopen pending intent and committed state/terminal with provenance | NOT RUN |
-| Guards | Duplicate action/call, stale version, pending/UNKNOWN block, independent scopes | NOT RUN |
-| Atomicity | Inject second write failure and prove terminal/state rollback and pending preservation | NOT RUN |
-| Failure handling | Lock contention, unknown schema, invalid file and malformed record rejection | NOT RUN |
-| Regression | Both unchanged locked CI jobs, prior tests | NOT RUN |
+| Persistence | Close/reopen pending intent and committed state/terminal with provenance | PASS |
+| Guards | Duplicate action/call, stale version, pending/UNKNOWN block, independent scopes | PASS |
+| Atomicity | Inject second write failure and prove terminal/state rollback and pending preservation | PASS |
+| Failure handling | Lock contention, unknown schema, invalid file and malformed record rejection | PASS |
+| Regression | Both unchanged locked CI jobs, prior tests | PASS |
 
 GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock. New tests use temporary directories and synthetic metadata only. Static review and line length checks; local locked execution NOT RUN. No dependency, workflow or settings changes.
+
+## Final M3.3b receipt
+
+PR #35 head 433d1154af145a4db43bfc48f118c6d164e6efa0 [CI 49594264042](https://github.com/ShadyLogic/TakleBox/actions/runs/49594264042) PASS; integrated dev d3e79f89ae4993f32d171a7b8ef79994cd0f7821 [CI 49594646019](https://github.com/ShadyLogic/TakleBox/actions/runs/49594646019) PASS. Both jobs, zero file differences; 141 tests/323 subtests, strict mypy 43 files, Ruff and both audits PASS. Original head 8146990a1755ac868c5cbef0f366524edeaa9b3a failed format only; corrected before merge. Synthetic scope only.
