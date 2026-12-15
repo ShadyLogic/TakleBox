@@ -363,9 +363,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         scope = replace(SCOPE, snapshot_digest=registry_digest(registry))
         read = replace(self.grant, effect=ActionEffect.READ_ONLY, allow_without_approval=True)
         policy = PolicySnapshot(scope, (read,))
-        forbidden = ToolProposal(
-            "call-2", registry.project((other,))[0].alias, proposal().arguments
-        )
+        forbidden = ToolProposal("call-2", registry.project((other,))[0].alias, proposal().arguments)
 
         class InjectingTransport(Transport):
             async def call(
@@ -434,6 +432,34 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         changed_registry = ToolRegistry.build(
             (ToolDescriptor(REF, SCHEMA, description="changed descriptor"),)
         )
+        async def run_case(changed_policy: PolicySnapshot, registry: ToolRegistry) -> None:
+            reviewed = False
+
+            async def approve_then_change(action: EffectiveAction) -> OperatorDecision:
+                nonlocal reviewed
+                self.assertEqual(action.scope, SCOPE)
+                reviewed = True
+                return OperatorDecision.APPROVE
+
+            def current() -> tuple[PolicySnapshot, ToolRegistry]:
+                if reviewed:
+                    return changed_policy, registry
+                return self.policy, REGISTRY
+
+            report = await run_controlled(
+                Provider((proposal(),)),
+                self.target,
+                current,
+                "lookup",
+                context(),
+                input_bound=fixture_input_bound,
+                approve=approve_then_change,
+            )
+            self.assertTrue(reviewed)
+            self.assertEqual(report.stop, StopReason.DENIED)
+            self.assertEqual(report.dispatched, 0)
+            self.assertEqual(self.transport.calls, [])
+
         for changed_policy, registry in (
             (replace(self.policy, scope=replace(SCOPE, actor_id="other")), REGISTRY),
             (replace(self.policy, scope=replace(SCOPE, agent_id="other")), REGISTRY),
@@ -455,32 +481,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             with self.subTest(scope=changed_policy.scope, grants=len(changed_policy.grants)):
-                reviewed = False
-
-                async def approve_then_change(action: EffectiveAction) -> OperatorDecision:
-                    nonlocal reviewed
-                    self.assertEqual(action.scope, SCOPE)
-                    reviewed = True
-                    return OperatorDecision.APPROVE
-
-                def current() -> tuple[PolicySnapshot, ToolRegistry]:
-                    if reviewed:
-                        return changed_policy, registry
-                    return self.policy, REGISTRY
-
-                report = await run_controlled(
-                    Provider((proposal(),)),
-                    self.target,
-                    current,
-                    "lookup",
-                    context(),
-                    input_bound=fixture_input_bound,
-                    approve=approve_then_change,
-                )
-                self.assertTrue(reviewed)
-                self.assertEqual(report.stop, StopReason.DENIED)
-                self.assertEqual(report.dispatched, 0)
-                self.assertEqual(self.transport.calls, [])
+                await run_case(changed_policy, registry)
 
     async def test_duplicate_call_id_and_rate_limit_stop_second_dispatch(self) -> None:
         for second, stop in (
