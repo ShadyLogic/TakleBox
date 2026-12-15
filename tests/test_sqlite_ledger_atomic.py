@@ -445,3 +445,18 @@ os._exit(0)
         with self.assertRaises(StateError):
             decode_export("x" * (MAX_EXPORT_BYTES + 1))
         self.assertEqual(self.store.query_ledger_events(SCOPE, "run"), self.prefix)
+
+    def test_export_rejects_unlinked_or_partial_atomic_evidence(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.commit_ledger(self.intent, self._terminal(), DELTA, invoked_at=NOW)
+        evidence = decode_export(self.store.export_ledger_run(SCOPE, "run"))
+        action = evidence.actions[0]
+        pending = replace(action, terminal=None, delta=None)
+        for events in (evidence.events[:-2], evidence.events[:-1]):
+            with self.assertRaises(StateError):
+                encode_export(replace(evidence, events=events, actions=(pending,)))
+        changed = replace(action, intent=replace(action.intent, action_digest="d" * 64))
+        with self.assertRaises(StateError):
+            encode_export(replace(evidence, actions=(changed,)))
+        with self.assertRaises(StateError):
+            encode_export(replace(evidence, actions=(action, action)))

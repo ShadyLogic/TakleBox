@@ -107,6 +107,7 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
         or not isinstance(evidence.events, tuple)
         or not isinstance(evidence.actions, tuple)
         or len(evidence.actions) > MAX_EVENT_COUNT
+        or any(not isinstance(action, ActionEvidence) for action in evidence.actions)
     ):
         raise StateError("invalid exported run")
     check_identity(evidence.run_id)
@@ -125,6 +126,7 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
     evidence_ids: set[str] = set()
     calls: set[str] = set()
     classified: dict[int, LedgerEvent] = {}
+    invoked: dict[int, LedgerEvent] = {}
     for event in evidence.events:
         attempt = event.attempt
         if attempt is None:
@@ -147,6 +149,7 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
         elif event.kind == EventKind.INVOCATION_OBSERVED:
             if event.observed_at < dispatched[attempt].intent.created_at:
                 raise StateError("invalid exported invocation time")
+            invoked[attempt] = event
         elif event.kind == EventKind.RESULT_CLASSIFIED:
             classified[attempt] = event
         elif event.kind in (EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN):
@@ -164,6 +167,9 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
                 classification = classified.pop(attempt, None)
                 if classification is None or classification.observed_at != terminal.observed_at:
                     raise StateError("exported classification mismatch")
+            invocation = invoked.pop(attempt, None)
+            if invocation is not None and invocation.observed_at > terminal.observed_at:
+                raise StateError("exported invocation follows terminal")
             snapshot = apply_terminal(snapshot, action.intent, terminal, delta)
             committed.add(attempt)
         elif event.kind == EventKind.RECONCILED:
@@ -182,12 +188,12 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
             evidence_ids.add(record.evidence_id)
             snapshot = apply_reconciliation(snapshot, action.intent, terminal, record)
             reconciled.add(attempt)
-    if next(actions, None) is not None or classified:
+    if next(actions, None) is not None or classified or invoked:
         raise StateError("extra or partial exported evidence")
     for attempt, action in dispatched.items():
-        if (action.terminal is not None) != (attempt in committed) or (
-            action.reconciliation is not None
-        ) != (attempt in reconciled):
+        has_terminal = action.terminal is not None
+        has_review = action.reconciliation is not None
+        if has_terminal != (attempt in committed) or has_review != (attempt in reconciled):
             raise StateError("unlinked exported evidence")
     if snapshot.version != progress.state_version:
         raise StateError("exported state version mismatch")
