@@ -46,6 +46,8 @@ Policy evaluates exact action, actor, capability grants, state version, budget a
 ## Compatibility
 Version schemas and migration steps. Unknown required fields or versions fail closed. Preserve original tool names internally even if projected names are encoded for provider constraints; mapping must be collision-free. Contract tests use fake provider, SDK-compatible mock server and disposable stores. Extension conformance includes negative tests for schema changes, policy bypass, secret leakage and failure classification.
 
-## M4 proposed extensions
+## M4 extensions
 
-[ADR 0005](../decisions/0005-ledger-context-replay.md) proposes versioned ledger-aware storage operations, bounded scoped queries, trusted provider accounting/window seam, deterministic context assembly and offline typed replay/reporting. Keep existing single executor and M3 contracts; exact API names and types will be reviewed in implementation increments. No live or new configuration authorization; M4 implementation NOT RUN.
+[ADR 0005](../decisions/0005-ledger-context-replay.md) proposes versioned ledger-aware storage operations, bounded scoped queries, trusted provider accounting/window seam, deterministic context assembly and offline typed replay/reporting. Keep existing single executor and M3 contracts; exact API names and types will be reviewed in implementation increments. No live or new configuration authorization; M4 acceptance NOT RUN.
+
+M4.4a verified bounded exact-scope export. M4.4b candidate adds taklebox.replay.replay_export(encoded): historical typed evidence, reconstructed snapshot and versioned bounded deterministic JSON report. No execution or storage ports. See [verification](../verification/m4-replay.md).
