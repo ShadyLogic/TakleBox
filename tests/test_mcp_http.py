@@ -14,8 +14,35 @@ from typing import Any
 import httpx
 
 from taklebox.config import InferenceConfig, ServerConfig
-from taklebox.core.contracts import Effect, EvidenceLevel, FailureKind, JsonObject, OperationContext
-from taklebox.core.engine import FixtureGrant, StopReason, run_fixture
+from taklebox.core.approval import OperatorDecision
+from taklebox.core.contracts import (
+    Effect,
+    EvidenceLevel,
+    FailureKind,
+    FinishReason,
+    InferenceRequest,
+    InferenceResult,
+    JsonObject,
+    OperationContext,
+    ProviderCapabilities,
+    ToolProposal,
+)
+from taklebox.core.engine import (
+    FixtureGrant,
+    FixtureTarget,
+    StopReason,
+    fixture_input_bound,
+    run_controlled,
+    run_fixture,
+)
+from taklebox.core.policy import (
+    ActionEffect,
+    ActionScope,
+    EffectiveAction,
+    PolicyGrant,
+    PolicySnapshot,
+    registry_digest,
+)
 from taklebox.core.ports import ToolTransport
 from taklebox.core.registry import ToolRegistry
 from taklebox.providers.ollama import OllamaProvider
@@ -275,6 +302,77 @@ class MCPHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(report.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
             self.assertEqual(self.fixture.calls, ["lookup"])
             self.assertEqual(len(chat_calls), 2)
+        finally:
+            await transport.close(context())
+
+    async def test_controlled_approval_gates_actual_wire_call(self) -> None:
+        transport = self.transport(allowed_calls=("lookup",))
+        await transport.connect(context())
+        try:
+            registry = ToolRegistry.build(await transport.discover(context()))
+            ref = next(
+                entry.descriptor.ref
+                for entry in registry.entries
+                if entry.descriptor.ref.name == "lookup"
+            )
+            alias = registry.project((ref,))[0].alias
+
+            class Provider:
+                async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
+                    return ProviderCapabilities(True)
+
+                async def generate(self, request: InferenceRequest) -> InferenceResult:
+                    if len(request.messages) > 1:
+                        return InferenceResult(request.context, FinishReason.STOP, "unverified")
+                    proposal = ToolProposal("one", alias, JsonObject('{"query":"sample"}'))
+                    return InferenceResult(
+                        request.context, FinishReason.TOOL_CALLS, proposals=(proposal,)
+                    )
+
+            target = FixtureTarget(
+                ref.server_id, self.fixture.url, transport, (FixtureGrant(ref, ("status",)),)
+            )
+            scope = ActionScope(
+                "operator",
+                "agent",
+                "fixture",
+                registry_digest(registry),
+                "config",
+                "policy",
+                "integration",
+                "state",
+            )
+            grant = PolicyGrant(ref, target.destination, ActionEffect.MUTATION)
+            policy = PolicySnapshot(scope, (grant,))
+
+            async def approve(action: EffectiveAction) -> OperatorDecision:
+                self.assertEqual(action.ref, ref)
+                return OperatorDecision.APPROVE
+
+            denied = await run_controlled(
+                Provider(),
+                target,
+                lambda: (policy, registry),
+                "lookup",
+                context(),
+                input_bound=fixture_input_bound,
+            )
+            self.assertEqual(denied.stop, StopReason.DENIED)
+            self.assertEqual(denied.dispatched, 0)
+            self.assertEqual(self.fixture.calls, [])
+            admitted = await run_controlled(
+                Provider(),
+                target,
+                lambda: (policy, registry),
+                "lookup",
+                context(),
+                input_bound=fixture_input_bound,
+                approve=approve,
+            )
+            self.assertEqual(admitted.stop, StopReason.COMPLETE)
+            self.assertEqual(admitted.dispatched, 1)
+            self.assertEqual(self.fixture.calls, ["lookup"])
+            self.assertEqual(admitted.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
         finally:
             await transport.close(context())
 

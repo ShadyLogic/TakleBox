@@ -5,7 +5,8 @@ import json
 import re
 from dataclasses import dataclass
 
-from taklebox.core.contracts import JsonObject, JsonValue, ProjectedTool, ToolDescriptor, ToolRef
+from taklebox.core.contracts import JsonObject, ProjectedTool, ToolDescriptor, ToolRef
+from taklebox.core.validation import SchemaError, project_flat_schema
 
 MAX_TOOLS = 256
 
@@ -25,45 +26,10 @@ def _alias(ref: ToolRef) -> str:
 
 def _project_schema(schema: JsonObject) -> JsonObject:
     """Restrict initial projections; never replace the authoritative schema."""
-    data = schema.to_mapping()
-    allowed = {"type", "properties", "required", "additionalProperties", "title", "description"}
-    properties = data.get("properties")
-    required = data.get("required", [])
-    if (
-        set(data) - allowed
-        or data.get("type") != "object"
-        or not isinstance(properties, dict)
-        or not isinstance(required, list)
-    ):
-        raise RegistryError("unsupported object schema")
-    if data.get("additionalProperties", False) is not False:
-        raise RegistryError("open or dynamic properties are not supported")
-    seen: set[str] = set()
-    for name in required:
-        if not isinstance(name, str) or name not in properties or name in seen:
-            raise RegistryError("invalid required property")
-        seen.add(name)
-    projected: dict[str, JsonValue] = {}
-    for name, prop in properties.items():
-        if (
-            not name.strip()
-            or not isinstance(prop, dict)
-            or set(prop) - {"type", "title", "description"}
-        ):
-            raise RegistryError("unsupported property schema")
-        kind = prop.get("type")
-        if kind not in ("string", "integer", "number", "boolean"):
-            raise RegistryError("unsupported property type")
-        for metadata in ("title", "description"):
-            if metadata in prop and not isinstance(prop[metadata], str):
-                raise RegistryError("invalid property metadata")
-        definition: dict[str, JsonValue] = {"type": kind}
-        if "description" in prop:
-            definition["description"] = prop["description"]
-        projected[name] = definition
-    return JsonObject.from_mapping(
-        {"type": "object", "properties": projected, "required": required}
-    )
+    try:
+        return project_flat_schema(schema)
+    except SchemaError as exc:
+        raise RegistryError(str(exc)) from None
 
 
 @dataclass(frozen=True, slots=True)
