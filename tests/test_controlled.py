@@ -9,8 +9,8 @@ from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
     Effect,
     EvidenceLevel,
-    FailureKind,
     ExecutionStatus,
+    FailureKind,
     FinishReason,
     InferenceRequest,
     InferenceResult,
@@ -363,9 +363,8 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         scope = replace(SCOPE, snapshot_digest=registry_digest(registry))
         read = replace(self.grant, effect=ActionEffect.READ_ONLY, allow_without_approval=True)
         policy = PolicySnapshot(scope, (read,))
-        forbidden = ToolProposal(
-            "call-2", registry.project((other,))[0].alias, proposal().arguments
-        )
+        other_alias = registry.project((other,))[0].alias
+        forbidden = ToolProposal("call-2", other_alias, proposal().arguments)
 
         class InjectingTransport(Transport):
             async def call(
@@ -434,6 +433,7 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         changed_registry = ToolRegistry.build(
             (ToolDescriptor(REF, SCHEMA, description="changed descriptor"),)
         )
+
         async def run_case(changed_policy: PolicySnapshot, registry: ToolRegistry) -> None:
             reviewed = False
 
