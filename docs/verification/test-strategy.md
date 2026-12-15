@@ -56,3 +56,5 @@ M4.4a [offline export](m4-run-export.md) merged and verified. M4.4b [offline rep
 M4.4b [offline replay/reporting](m4-replay.md) merged and verified. M4.5a [bounded v3 backup/restore](m4-backup.md) candidate; migration and restored-runtime recovery/credential matrix and M4.6 remain NOT RUN.
 
 M4.5a [bounded v3 backup/restore](m4-backup.md) merged and verified. M4.5b [legacy and runtime restore](m4-restore.md) candidate; M4.6 and M4 acceptance remain NOT RUN.
+
+M4.5b [legacy and runtime restore](m4-restore.md) merged and verified; M4.6 [composed security matrix](m4-security-matrix.md) candidate. Separate acceptance and promotion NOT RUN.

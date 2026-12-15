@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from taklebox.backup import backup_database, restore_database
 from taklebox.core.approval import OperatorDecision
 from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
@@ -145,6 +146,7 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
             "int",
             str(self.store.load(SCOPE).version),
         )
+        self.registry = REGISTRY
         self.policy = PolicySnapshot(
             scope,
             (PolicyGrant(REF, SCOPE.destination, ActionEffect.READ_ONLY, not require_approval),),
@@ -156,7 +158,7 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         return await run_controlled(
             provider,
             FixtureTarget(SCOPE.server_id, SCOPE.destination, transport),
-            lambda: (self.policy, REGISTRY),
+            lambda: (self.policy, self.registry),
             "untrusted-objective-canary",
             OperationContext("run", "fixture", asyncio.get_running_loop().time() + 5),
             limits,
@@ -411,6 +413,12 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.calls, 0)
 
     async def test_token_window_repacking_retains_latest_complete_pair(self) -> None:
+        await self._assert_omission_case(duplicate=False)
+
+    async def test_evicted_call_identity_cannot_be_dispatched_again(self) -> None:
+        await self._assert_omission_case(duplicate=True)
+
+    async def _assert_omission_case(self, *, duplicate: bool) -> None:
         second = ToolProposal("next", ALIAS, JsonObject())
 
         class NarrowProvider(Provider):
@@ -430,13 +438,21 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
                         FinishReason.TOOL_CALLS,
                         proposals=(second,),
                     )
+                if duplicate and len(self.requests) == 3:
+                    return InferenceResult(
+                        request.context,
+                        FinishReason.TOOL_CALLS,
+                        proposals=(PROPOSAL,),
+                    )
                 return result
 
         provider = NarrowProvider()
         transport = Transport()
         limits = BudgetLimits(max_output_tokens=64, min_dispatch_interval=0.001)
         report = await self._run(provider, transport, limits=limits)
-        self.assertEqual(report.stop, StopReason.COMPLETE)
+        expected = StopReason.INVALID if duplicate else StopReason.COMPLETE
+        self.assertEqual(report.stop, expected)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
         self.assertEqual(transport.calls, 2)
         self.assertEqual(report.omitted_context_sources, (1,))
         self.assertEqual(len(provider.requests), 3)
@@ -452,6 +468,35 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
             sum(provider.bound(request) for request in provider.requests),
         )
         self.assertEqual(report.budget.reserved_output_tokens, 3 * 64)
+        history = self.store.query_ledger_events(SCOPE, "run")
+        if duplicate:
+            self.assertEqual(history[-2].kind, EventKind.REFUSED)
+            self.assertEqual(history[-2].reason, EventReason.DUPLICATE)
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        replay = replay_export(encoded)
+        self.assertEqual(replay.evidence.events, history)
+        self.assertEqual(replay.snapshot, self.store.load(SCOPE))
+        audit = json.loads(replay.report)
+        self.assertEqual(audit["attempted"], 3 if duplicate else 2)
+        self.assertEqual(audit["observed_local_invocations"], 2)
+        self.assertEqual(audit["committed"], 2)
+        self.assertEqual(audit["refused"], int(duplicate))
+        self.store.close()
+        original = self.path.read_bytes()
+        backup = self.path.with_name("omission-backup.sqlite3")
+        restored = self.path.with_name("omission-restored.sqlite3")
+        manifest = backup_database(self.path, backup)
+        backup_bytes = backup.read_bytes()
+        restore_database(backup, restored, manifest)
+        self.store = SQLiteStateStore(restored)
+        self.addCleanup(self.store.close)
+        self.assertEqual(self.store.export_ledger_run(SCOPE, "run"), encoded)
+        self.assertEqual(replay_export(encoded).report, replay.report)
+        self.assertEqual(self.store.query_ledger_events(SCOPE, "run"), history)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+        for surface in (original, backup_bytes, restored.read_bytes(), encoded.encode()):
+            self.assertFalse(b"canary" in surface, "untrusted content in durable evidence")
 
     async def test_cumulative_budget_does_not_refund(self) -> None:
         provider = Provider()
@@ -480,6 +525,58 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
         self.assertEqual(provider.requests, [])
         self.assertEqual(transport.calls, 0)
+
+    async def test_schema_changed_after_accounting_blocks_stale_request(self) -> None:
+        provider = Provider()
+        original_account = provider.account_input
+        schema = JsonObject(
+            '{"type":"object","properties":{"query":{"type":"string"}},'
+            '"required":["query"],"additionalProperties":false}'
+        )
+        ref = replace(REF, schema_digest=schema.digest())
+        registry = ToolRegistry.build((ToolDescriptor(ref, schema),))
+
+        async def change(request: InferenceRequest) -> ProviderInputAccounting | None:
+            evidence = await original_account(request)
+            if provider.requests:
+                self.registry = registry
+                self.policy = replace(
+                    self.policy,
+                    scope=replace(self.policy.scope, snapshot_digest=registry_digest(registry)),
+                    grants=(PolicyGrant(ref, SCOPE.destination, ActionEffect.READ_ONLY, True),),
+                )
+            return evidence
+
+        transport = Transport()
+        with patch.object(provider, "account_input", side_effect=change):
+            report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(len(provider.accounted), 2)
+        self.assertIs(provider.requests[0], provider.accounted[0])
+        self.assertEqual(provider.accounted[1].tools[0].ref, REF)
+        self.assertEqual(self.registry.entries[0].descriptor.ref, ref)
+        self.assertEqual(transport.calls, 1)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-1].reason, EventReason.STALE)
+        audit = json.loads(replay_export(self.store.export_ledger_run(SCOPE, "run")).report)
+        self.assertEqual(audit["observed_local_invocations"], 1)
+        self.assertEqual(audit["committed"], 1)
+
+    async def test_multibyte_call_identity_overflow_never_dispatches(self) -> None:
+        provider = Provider((replace(PROPOSAL, call_id="é" * 513),))
+        transport = Transport()
+        report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.INVALID)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        audit = json.loads(replay_export(encoded).report)
+        self.assertEqual(audit["attempted"], 1)
+        self.assertEqual(audit["refused"], 1)
+        self.assertEqual(audit["dispatch_intents"], 0)
+        self.assertEqual(audit["observed_local_invocations"], 0)
 
     async def test_cancellation_during_accounting_never_generates(self) -> None:
         entered = asyncio.Event()

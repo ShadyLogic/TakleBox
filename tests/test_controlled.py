@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
@@ -1494,6 +1495,42 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
         self.assertEqual(self.state.unresolved(self.scope), (intent,))
         self.assertEqual(self.transport.calls, [REF])
         self.assert_no_canary()
+
+    async def test_capture_refresh_mandatory_state_and_schema_window_refusal(self) -> None:
+        original_account = self.provider.account_input
+        accounted: list[InferenceRequest] = []
+
+        async def narrow(request: InferenceRequest) -> ProviderInputAccounting:
+            accounted.append(request)
+            evidence = await original_account(request)
+            if self.provider.requests:
+                assert evidence.input_tokens is not None
+                window = evidence.input_tokens + request.token_budget - 1
+                return replace(evidence, context_window=window)
+            return evidence
+
+        with patch.object(self.provider, "account_input", side_effect=narrow):
+            await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.LIMIT)
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(len(accounted), 2)
+        self.assertIs(self.provider.requests[0], accounted[0])
+        self.assertNotIn(_MANAGED_REF, {tool.ref for tool in accounted[0].tools})
+        self.assertIn(_MANAGED_REF, {tool.ref for tool in accounted[1].tools})
+        state = JsonObject(accounted[1].messages[1].text).to_mapping()
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(self.state.load(self.scope).version, 1)
+        self.assertEqual(len(self.reviews), 1)
+        self.assertEqual(self.transport.calls, [REF])
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        encoded = self.state.export_ledger_run(self.scope, "run")
+        replay = replay_export(encoded)
+        self.assertEqual(replay.snapshot, self.state.load(self.scope))
+        audit = json.loads(replay.report)
+        self.assertEqual(audit["observed_local_invocations"], 1)
+        self.assertEqual(audit["committed"], 1)
+        self.assert_no_canary(encoded + replay.report)
 
     async def test_restored_capture_evidence_and_canary_equivalence(self) -> None:
         await self.execute_with_diagnostic_scan()
