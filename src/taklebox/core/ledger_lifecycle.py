@@ -100,7 +100,7 @@ def validate_lifecycle(
     version: int | None = None
     stopped = False
     halted = False
-    batch_only = False
+    batch_remaining = 0
     for sequence, event in enumerate(events, 1):
         if (
             not isinstance(event, LedgerEvent)
@@ -114,7 +114,11 @@ def validate_lifecycle(
             if kind != EventKind.RUN_STARTED:
                 raise _invalid()
             continue
-        if kind == EventKind.RUN_STARTED or (stopped and kind not in _RECOVERY_KINDS):
+        if (
+            kind == EventKind.RUN_STARTED
+            or (stopped and kind not in _RECOVERY_KINDS)
+            or (event.reason == EventReason.COMPLETE and kind != EventKind.RUN_STOPPED)
+        ):
             raise _invalid()
         if kind == EventKind.RUN_STOPPED:
             if active is not None:
@@ -124,21 +128,22 @@ def validate_lifecycle(
                 raise _invalid()
             stopped = True
             halted = True
-            batch_only = False
+            batch_remaining = 0
             continue
         if kind in (EventKind.PROVIDER_FAILED, EventKind.BATCH_REFUSED):
             if active is not None or halted or unresolved is not None:
                 raise _invalid()
             halted = True
-            batch_only = kind == EventKind.BATCH_REFUSED
+            if kind == EventKind.BATCH_REFUSED:
+                if event.reason != EventReason.LIMIT or event.batch_count is None:
+                    raise _invalid()
+                batch_remaining = event.batch_count
             continue
         if kind == EventKind.PROPOSED:
-            if (
-                active is not None
-                or unresolved is not None
-                or (halted and not batch_only)
-            ):
+            if active is not None or unresolved is not None or (halted and batch_remaining == 0):
                 raise _invalid()
+            if halted:
+                batch_remaining -= 1
             active = _Attempt(event, event, correlation=event.correlation_id)
             continue
         if kind == EventKind.RECONCILED:
@@ -184,14 +189,11 @@ def validate_lifecycle(
             if (
                 previous not in _PRE_INTENT
                 or event.binding != active.binding
-                or (batch_only and event.reason != EventReason.LIMIT)
+                or (halted and event.reason != EventReason.LIMIT)
             ):
                 raise _invalid()
             # After a rejected batch, additional bounded proposal/refusal pairs
             # may record members of that same batch, never validate or dispatch.
-            batch_only = batch_only or (
-                previous == EventKind.PROPOSED and event.reason == EventReason.LIMIT
-            )
             active = None
             halted = True
             continue
@@ -250,6 +252,16 @@ def validate_lifecycle(
                     or (
                         active.invoked
                         and outcome.status in (ExecutionStatus.DENIED, ExecutionStatus.INVALID)
+                    )
+                    or (
+                        active.invoked
+                        and outcome.status
+                        in (
+                            ExecutionStatus.REJECTED,
+                            ExecutionStatus.TIMEOUT,
+                            ExecutionStatus.UNAVAILABLE,
+                        )
+                        and outcome.evidence != EvidenceLevel.APPLICATION
                     )
                 ):
                     raise _invalid()
