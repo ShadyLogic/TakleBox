@@ -28,3 +28,5 @@ M3 scoped R07-R09 verification: [ADR 0004](../decisions/0004-credentials-state.m
 M4 proposed verification: [ADR 0005](../decisions/0005-ledger-context-replay.md) defines typed ledger/refusal/approval evidence, atomic state/ledger transactions, deterministic context packing with trusted provider bounds, offline replay/reporting and backup/restore matrices. All M4 tests NOT RUN. Existing M0-M3 checks remain required; no live-service or production claim.
 
 M4.1a candidate: [typed ledger records and canonical codec](m4-ledger-records.md). Lifecycle validation, storage and integration remain NOT RUN.
+
+M4.1a [typed ledger records](m4-ledger-records.md) merged and verified. M4.1b [bounded lifecycle validation](m4-ledger-lifecycle.md) candidate; persistence, query and executor composition NOT RUN.

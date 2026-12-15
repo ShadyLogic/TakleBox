@@ -7,3 +7,7 @@ R08/R09, T02/T05/T06/T10: closed discriminated immutable events, runtime-owned a
 Tests in tests/test_ledger.py cover roundtrip, structural constraints, local evidence semantics, UTF-8 boundaries, malformed/oversize/noncanonical inputs, fixed errors and a synthetic argument canary absent from encoded records and repr. The 16384 event/run ceiling, 256 query page ceiling and 16 MiB export ceiling are contract constants; actual sequence admission/query/export enforcement is not implemented yet. Structural checks alone cannot establish legal lifecycle, approval or causal provenance: M4.1b validates full bounded ordered streams and links; M4.2 adds atomic storage and executor composition. No change to existing execution or persistence paths. No new dependencies or workflow changes. All M4 acceptance and live checks NOT RUN. Locked CI is authoritative; local locked checks NOT RUN.
 
 Decision: split M4.1 into value/codec and lifecycle increments to keep review focused. No new exception.
+
+## Integrated verification
+
+PR #46 exact head d456a81e3f6035aecbbd466611b837a4e5a3ec4c [candidate CI 49620245546](https://github.com/ShadyLogic/TakleBox/actions/runs/49620245546) PASS both jobs. Merged 2026-12-15 18:53:45 UTC; dev d49f755624a6761ba36f4bf33a6ca20472a52263 [push CI 49620486226](https://github.com/ShadyLogic/TakleBox/actions/runs/49620486226) PASS both jobs, zero file differences. Main unchanged; dev preserved. M4.1b may proceed.
