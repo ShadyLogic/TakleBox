@@ -1,6 +1,6 @@
 # M3.2a synthetic scoped secret store
 
-Date: 2026-12-15. Status: candidate; R07 partial, candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #31; R07 partial.
 
 Baseline 7e339b032cd6d888e018a2da93d06752af4730f6, [CI 49583651197](https://github.com/ShadyLogic/TakleBox/actions/runs/49583651197) PASS. [M3.1 receipt](m3-references.md) records exact candidate/integration evidence.
 
@@ -14,10 +14,14 @@ Python objects remain accessible to trusted in-process code, including direct at
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Scoped lifecycle | Exact put/current/resolve, no overwrite, rotation/revocation and fresh recapture ID | NOT RUN |
-| Isolation | Deny cross-agent/server/tool/schema/destination/field, forged and stale refs; no state mutation on failure | NOT RUN |
-| Restart and capacity | Empty replacement store rejects old refs; bounded active entries and current revocation releases capacity | NOT RUN |
-| Synthetic value boundaries | UTF-8 byte cap, invalid encoding, repr and fixed diagnostic canary assertions | NOT RUN |
-| Regression | Both unchanged locked CI jobs and existing M2/M3.1 tests | NOT RUN |
+| Scoped lifecycle | Exact put/current/resolve, no overwrite, rotation/revocation and fresh recapture ID | PASS |
+| Isolation | Deny cross-agent/server/tool/schema/destination/field, forged and stale refs; no state mutation on failure | PASS |
+| Restart and capacity | Empty replacement store rejects old refs; bounded active entries and current revocation releases capacity | PASS |
+| Synthetic value boundaries | UTF-8 byte cap, invalid encoding, repr and fixed diagnostic canary assertions | PASS |
+| Regression | Both unchanged locked CI jobs and existing M2/M3.1 tests | PASS |
 
 GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock. No real credentials or network in new tests; canaries generated in memory. Static review only at authoring. No local runtime test claimed. No new dependencies, settings, CI changes or deployment.
+
+## Final M3.2a receipt
+
+Initial CI 49584277684 FAIL (Ruff format only); corrected rotate signatures, no test or behavior changes. PR #31 final head ea8c2b2ee53fc6835195e1c2421ccb2909397fa4 [CI 49584740799](https://github.com/ShadyLogic/TakleBox/actions/runs/49584740799) PASS; integrated dev 9dd15dc4ed9b251a52d6e756cbb63138a864c435 [CI 49584886225](https://github.com/ShadyLogic/TakleBox/actions/runs/49584886225) PASS. Both jobs, zero file differences; 117 tests/267 subtests, strict mypy 35 files, Ruff, audits and clean wheel PASS. Synthetic scope only.

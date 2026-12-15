@@ -8,6 +8,7 @@ from enum import StrEnum
 
 from taklebox.core.policy import Decision, EffectiveAction, PolicySnapshot
 from taklebox.core.registry import ToolRegistry
+from taklebox.core.secret_store import SecretStore
 
 APPROVAL_VERSION = 1
 MAX_APPROVAL_TTL = 300
@@ -103,6 +104,7 @@ class ApprovalBook:
         decision: OperatorDecision,
         *,
         ttl_seconds: float,
+        store: SecretStore | None = None,
     ) -> ApprovalRecord:
         """Record only an actual trusted operator decision for the reviewed action."""
         if action.scope.run_id != self._run_id or not isinstance(decision, OperatorDecision):
@@ -117,7 +119,7 @@ class ApprovalBook:
             raise ApprovalError("duplicate approval action or call")
         if len(self._records) >= self._max_records:
             raise ApprovalError("approval record limit reached")
-        if policy.evaluate(action, registry).decision != Decision.APPROVAL_REQUIRED:
+        if policy.evaluate(action, registry, store=store).decision != Decision.APPROVAL_REQUIRED:
             raise ApprovalError("current policy does not require approval")
         now = self._now()
         if now is None:
@@ -147,6 +149,7 @@ class ApprovalBook:
         registry: ToolRegistry,
         *,
         cancelled: bool = False,
+        store: SecretStore | None = None,
     ) -> ApprovalCheck:
         """Burn a found decision on first attempt; recheck policy before authorization."""
         record = self._records.get(action.action_id)
@@ -168,7 +171,7 @@ class ApprovalBook:
             return ApprovalCheck.MISMATCH
         if record.decision != OperatorDecision.APPROVE:
             return ApprovalCheck.DENIED
-        if policy.evaluate(action, registry).decision != Decision.APPROVAL_REQUIRED:
+        if policy.evaluate(action, registry, store=store).decision != Decision.APPROVAL_REQUIRED:
             return ApprovalCheck.POLICY_DENIED
         now = self._now()
         if now is None:
