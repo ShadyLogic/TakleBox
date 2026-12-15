@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from taklebox._export_codec import decode_export, encode_export
 from taklebox._ledger_codec import encode_event
 from taklebox._state_codec import encode_intent
 from taklebox.core.contracts import (
@@ -23,6 +24,7 @@ from taklebox.core.contracts import (
 )
 from taklebox.core.ledger import ActionBinding, EventKind, EventReason, LedgerEvent
 from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
+from taklebox.core.run_evidence import validate_evidence
 from taklebox.core.state import (
     DispatchIntent,
     Fact,
@@ -355,3 +357,72 @@ os._exit(0)
                         self.assertEqual(events[-2].kind, EventKind.RECOVERED_UNKNOWN)
                         self.assertEqual(events[-1].kind, EventKind.RUN_STOPPED)
                     self.assertEqual(reopened.load(SCOPE), self.baseline)
+
+    def test_export_pending_and_committed_read_only(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        original = self.path.read_bytes()
+        pending = self.store.export_ledger_run(SCOPE, "run")
+        self.assertEqual(self.path.read_bytes(), original)
+        evidence = decode_export(pending)
+        self.assertEqual(evidence.baseline, self.baseline)
+        self.assertEqual(evidence.events, (*self.prefix, INTENT_EVENT))
+        self.assertEqual(evidence.actions[0].intent, self.intent)
+        self.assertIsNone(evidence.actions[0].terminal)
+        self.assertEqual(validate_evidence(evidence), self.baseline)
+        self.assertEqual(self.store.unresolved(SCOPE), (self.intent,))
+        self.assertEqual(encode_export(evidence), pending)
+        terminal = self._terminal()
+        updated = self.store.commit_ledger(self.intent, terminal, DELTA, invoked_at=NOW)
+        original = self.path.read_bytes()
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        self.assertEqual(self.path.read_bytes(), original)
+        evidence = decode_export(encoded)
+        self.assertEqual(evidence.actions[0].terminal, terminal)
+        self.assertEqual(evidence.actions[0].delta, DELTA)
+        self.assertEqual(validate_evidence(evidence), updated)
+        self.assertEqual(encode_export(evidence), encoded)
+        self.assertEqual(self.store.export_ledger_run(SCOPE, "run"), encoded)
+
+    def test_export_recovery_reconciliation_and_corruption(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.recover_ledger(SCOPE, NOW + timedelta(seconds=2))
+        unknown = self.store.read_terminal(self.intent.key)
+        assert unknown is not None
+        record = self._review(unknown)
+        updated = self.store.reconcile_ledger(record)
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        evidence = decode_export(encoded)
+        self.assertEqual(evidence.actions[0].terminal, unknown)
+        self.assertEqual(evidence.actions[0].reconciliation, record)
+        self.assertEqual(validate_evidence(evidence), updated)
+        with self.assertRaises(StateError):
+            decode_export(encoded.replace("fixture-reviewer", "different-reviewer"))
+        with self.assertRaises(StateError):
+            decode_export(encoded + " ")
+        with self.assertRaises(StateError):
+            encode_export(replace(evidence, actions=()))
+        with self.assertRaises(StateError):
+            self.store.export_ledger_run(replace(SCOPE, agent_id="other"), "run")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM reconciliation_records")
+        with self.assertRaises(StateError):
+            self.store.export_ledger_run(SCOPE, "run")
+
+    def test_export_rejects_missing_action_and_invalid_delta(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.commit_ledger(self.intent, self._terminal(), DELTA, invoked_at=NOW)
+        evidence = decode_export(self.store.export_ledger_run(SCOPE, "run"))
+        changed = replace(evidence.actions[0], delta=StateDelta((Fact("ready", False),)))
+        modified = replace(evidence, actions=(changed,))
+        # A checksum detects corruption, not a deliberately re-signed fact change.
+        self.assertNotEqual(validate_evidence(modified), validate_evidence(evidence))
+        with self.assertRaises(StateError):
+            encode_export(replace(evidence, actions=(replace(changed, delta=StateDelta()),)))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE action_records SET delta = ?", ('[[["ready",false]],[]]',))
+        with self.assertRaises(StateError):
+            self.store.export_ledger_run(SCOPE, "run")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM action_records")
+        with self.assertRaises(StateError):
+            self.store.export_ledger_run(SCOPE, "run")

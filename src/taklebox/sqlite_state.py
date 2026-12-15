@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from taklebox._export_codec import encode_export
 from taklebox._ledger_codec import decode_event, encode_event
 from taklebox._state_codec import (
     decode_delta,
@@ -36,6 +37,7 @@ from taklebox.core.ledger import (
 )
 from taklebox.core.ledger_lifecycle import validate_lifecycle
 from taklebox.core.policy import EffectiveAction
+from taklebox.core.run_evidence import ActionEvidence, RunEvidence, validate_evidence
 from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
@@ -418,6 +420,62 @@ class SQLiteStateStore:
             if after > len(history):
                 raise StateError("ledger cursor outside history")
             return history[after : after + limit]
+
+    def export_ledger_run(self, scope: StateScope, run_id: str) -> str:
+        """Read one bounded historical run in a single transaction, without recovery."""
+        with self._transaction():
+            baseline, history, size = self._ledger_history(scope, run_id)
+            actions: list[ActionEvidence] = []
+            rows = self._db.execute(
+                "SELECT action_id, scope, length(intent), coalesce(length(terminal), 0), "
+                "coalesce(length(delta), 0) FROM action_records WHERE run_id = ? "
+                "ORDER BY sequence LIMIT ?",
+                (run_id, MAX_EVENT_COUNT + 1),
+            )
+            for action_id, stored_scope, intent_size, terminal_size, delta_size in rows:
+                size += intent_size + terminal_size + delta_size
+                if (
+                    len(actions) >= MAX_EVENT_COUNT
+                    or size > MAX_EXPORT_BYTES
+                    or stored_scope != scope_key(scope)
+                ):
+                    raise StateError("invalid exported action scope or size")
+                intent, _, terminal = self._stored_intent(ActionKey(run_id, action_id))
+                row = self._db.execute(
+                    "SELECT delta FROM action_records WHERE run_id = ? AND action_id = ?",
+                    (run_id, action_id),
+                ).fetchone()
+                delta = None if row[0] is None else decode_delta(row[0])
+                review = self._db.execute(
+                    "SELECT evidence_id, state_version, length(payload) "
+                    "FROM reconciliation_records WHERE run_id = ? AND action_id = ?",
+                    (run_id, action_id),
+                ).fetchone()
+                record = None
+                if review is not None:
+                    size += review[2]
+                    if size > MAX_EXPORT_BYTES or terminal is None:
+                        raise StateError("invalid exported reconciliation size")
+                    payload = self._db.execute(
+                        "SELECT payload FROM reconciliation_records "
+                        "WHERE run_id = ? AND action_id = ?",
+                        (run_id, action_id),
+                    ).fetchone()[0]
+                    record = decode_reconciliation(payload)
+                    if (
+                        record.evidence_id != review[0]
+                        or record.expected_version + int(not record.delta.empty) != review[1]
+                    ):
+                        raise StateError("exported reconciliation row mismatch")
+                actions.append(ActionEvidence(intent, terminal, delta, record))
+            evidence = RunEvidence(run_id, baseline, history, tuple(actions))
+            historical = validate_evidence(evidence)
+            current = self._load(scope)
+            if current.version < historical.version or (
+                current.version == historical.version and current != historical
+            ):
+                raise StateError("exported snapshot mismatch")
+            return encode_export(evidence)
 
     def _is_ledger_run(self, run_id: str) -> bool:
         row = self._db.execute(

@@ -18,6 +18,8 @@ After PR #43, dev again disappeared. On 2026-12-15 the branch listing and direct
 ## Before a PR
 Read AGENTS.md, architecture, threat model and current milestone. Record design changes in a dated decision record; keep interfaces versioned. Limit patches to the approved scope. Review the entire diff, including dependencies, deleted files and docs links. Prefer locked reproducible dependencies, inexpensive isolated tests and one consolidated CI run per candidate. Inspect failed job logs before retrying. Never disable required checks, suppress security findings or silently skip tests.
 
+Group related implementation, tests and documentation into coherent deliverables. Split migrations, substantial independent security boundaries, acceptance and promotion when justified by risk; do not reduce verification to reduce PR count.
+
 ## PR evidence template
 - Objective and milestone/requirement IDs
 - Scope and non-goals
