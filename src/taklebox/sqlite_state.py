@@ -352,8 +352,7 @@ class SQLiteStateStore:
                 EventKind.RUN_STOPPED,
             }
             if any(
-                not isinstance(event, LedgerEvent) or event.kind not in allowed
-                for event in events
+                not isinstance(event, LedgerEvent) or event.kind not in allowed for event in events
             ):
                 raise StateError("ledger event requires atomic state operation")
             baseline, history, _ = self._ledger_history(scope, run_id)

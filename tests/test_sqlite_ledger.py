@@ -8,7 +8,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from taklebox.core.contracts import ToolRef
+from taklebox.core.contracts import (
+    EvidenceLevel,
+    ExecutionOutcome,
+    ExecutionStatus,
+    JsonObject,
+    OperationContext,
+    ToolRef,
+)
 from taklebox.core.ledger import (
     MAX_QUERY_PAGE,
     ActionBinding,
@@ -16,8 +23,16 @@ from taklebox.core.ledger import (
     EventReason,
     LedgerEvent,
 )
-from taklebox.core.policy import ActionEffect
-from taklebox.core.state import StateError, StateScope, StateSnapshot
+from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
+from taklebox.core.state import (
+    DispatchIntent,
+    Fact,
+    StateDelta,
+    StateError,
+    StateScope,
+    StateSnapshot,
+    TerminalRecord,
+)
 from taklebox.sqlite_state import SQLiteStateStore
 
 SCOPE = StateScope("agent", "server", "target")
@@ -128,3 +143,58 @@ class SQLiteLedgerTests(unittest.TestCase):
             self.store.query_ledger_events(SCOPE, "run", limit=1)
         with self.assertRaises(StateError):
             self.store.append_ledger_events(SCOPE, "run", (ALLOWED,))
+
+    def test_legacy_state_and_ledger_run_identity(self) -> None:
+        def intent_for(run_id: str, baseline: StateSnapshot) -> DispatchIntent:
+            scope = ActionScope(
+                "actor", "agent", run_id, "c" * 64, "cfg", "pol", "int", str(baseline.version)
+            )
+            action = EffectiveAction(
+                scope,
+                "d" * 64,
+                "action",
+                "call",
+                BINDING.ref,
+                SCOPE.destination,
+                JsonObject(),
+                ActionEffect.READ_ONLY,
+            )
+            return DispatchIntent.from_action(
+                action, baseline, OperationContext(run_id, "call", 100), NOW
+            )
+
+        baseline = self.store.start_ledger_run(START)
+        with self.assertRaises(StateError):
+            self.store.begin(intent_for("run", baseline))
+        legacy = intent_for("legacy", baseline)
+        self.store.begin(legacy)
+        with self.assertRaises(StateError):
+            self.store.start_ledger_run(replace(START, run_id="pending"))
+        with self.assertRaises(StateError):
+            self.store.append_ledger_events(SCOPE, "run", (PROPOSED,))
+        outcome = ExecutionOutcome(
+            legacy.context, ExecutionStatus.SUCCESS, EvidenceLevel.APPLICATION, True
+        )
+        updated = self.store.commit(
+            legacy, TerminalRecord(legacy.key, outcome, NOW), StateDelta((Fact("ready", True),))
+        )
+        self.assertEqual(updated.version, 1)
+        with self.assertRaises(StateError):
+            self.store.start_ledger_run(replace(START, run_id="legacy"))
+        with self.assertRaises(StateError):
+            self.store.append_ledger_events(SCOPE, "run", (PROPOSED,))
+        self.assertEqual(self.store.read_ledger_baseline(SCOPE, "run"), baseline)
+        self.assertEqual(self.store.start_ledger_run(replace(START, run_id="new")), updated)
+
+    def test_run_start_rolls_back_on_event_write_failure(self) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER fixture_abort BEFORE INSERT ON ledger_events "
+                "BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.start_ledger_run(START)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_runs").fetchone(), (0,))
+            db.execute("DROP TRIGGER fixture_abort")
+        self.assertEqual(self.store.start_ledger_run(START), StateSnapshot(SCOPE))

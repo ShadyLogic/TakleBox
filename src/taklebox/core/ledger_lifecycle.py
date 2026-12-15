@@ -95,7 +95,9 @@ def validate_lifecycle(
         or type(require_stopped) is not bool
         or (
             baseline_version is not None
-            and (type(baseline_version) is not int or not 0 <= baseline_version <= MAX_STATE_VERSION)
+            and (
+                type(baseline_version) is not int or not 0 <= baseline_version <= MAX_STATE_VERSION
+            )
         )
     ):
         raise _invalid()
