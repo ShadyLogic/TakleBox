@@ -19,13 +19,14 @@ MANIFEST_VERSION = 1
 MAX_BACKUP_BYTES = 64 * 1024 * 1024
 MAX_BACKUP_ROWS = 16384
 MAX_MANIFEST_BYTES = 256
+_SUPPORTED_SCHEMAS = (1, 2, SQLITE_SCHEMA_VERSION)
 _COPY_SECONDS = 10
 _SIDECARS = ("-journal", "-wal", "-shm")
 
 
 @dataclass(frozen=True, slots=True)
 class BackupManifest:
-    """Fixed manifest for one v3 backup artifact, not an authenticity proof."""
+    """Fixed manifest for one supported schema, not an authenticity proof."""
 
     byte_count: int
     sha256: str
@@ -40,7 +41,7 @@ class BackupManifest:
             or len(self.sha256) != 64
             or any(char not in "0123456789abcdef" for char in self.sha256)
             or type(self.schema_version) is not int
-            or self.schema_version != SQLITE_SCHEMA_VERSION
+            or self.schema_version not in _SUPPORTED_SCHEMAS
             or type(self.version) is not int
             or self.version != MANIFEST_VERSION
         ):
@@ -98,16 +99,19 @@ def _fingerprint(path: Path) -> BackupManifest:
             digest.update(chunk)
     if count != info.st_size:
         raise StateError("backup size changed")
+    with closing(_readonly(path)) as db:
+        _, version = _check_header(db, count)
     _no_sidecars(path)
-    return BackupManifest(count, digest.hexdigest())
+    return BackupManifest(count, digest.hexdigest(), version)
 
 
 def _readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.25)
 
 
-def _check_header(db: sqlite3.Connection, byte_count: int) -> int:
-    if db.execute("PRAGMA user_version").fetchone() != (SQLITE_SCHEMA_VERSION,):
+def _check_header(db: sqlite3.Connection, byte_count: int) -> tuple[int, int]:
+    version: int = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in _SUPPORTED_SCHEMAS:
         raise StateError("unsupported backup schema")
     if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
         raise StateError("backup requires DELETE journal mode")
@@ -115,16 +119,19 @@ def _check_header(db: sqlite3.Connection, byte_count: int) -> int:
     page_size: int = db.execute("PRAGMA page_size").fetchone()[0]
     if not 0 < pages * page_size == byte_count <= MAX_BACKUP_BYTES:
         raise StateError("invalid backup page size or count")
-    return page_size
+    return page_size, version
 
 
 def _validate(path: Path) -> BackupManifest:
     before = _fingerprint(path)
-    with closing(_readonly(path)) as db:
-        _check_header(db, before.byte_count)
-    # Only the private stage is opened by the regular adapter. Header check
-    # forbids implicit migration; exact schema and FK checks run on open.
-    with closing(SQLiteStateStore(path)) as store:
+    validation = path
+    if before.schema_version != SQLITE_SCHEMA_VERSION:
+        # Migrate only a disposable validation copy. The publishable artifact
+        # retains its original schema and exact bytes for the matching binary.
+        validation = path.with_name("validation.sqlite3")
+        validation.touch(mode=0o600, exist_ok=False)
+        _copy_bytes(path, validation, before.byte_count)
+    with closing(SQLiteStateStore(validation)) as store:
         store._validate_backup_records(MAX_BACKUP_ROWS)
     after = _fingerprint(path)
     if before != after:
@@ -135,7 +142,7 @@ def _validate(path: Path) -> BackupManifest:
 def _copy_database(source: Path, stage: Path, byte_count: int) -> None:
     deadline = monotonic() + _COPY_SECONDS
     with closing(_readonly(source)) as src, closing(sqlite3.connect(stage)) as dst:
-        page_size = _check_header(src, byte_count)
+        page_size, _ = _check_header(src, byte_count)
 
         def progress(status: int, remaining: int, total: int) -> None:
             if not 0 <= total * page_size <= byte_count or monotonic() > deadline:
@@ -164,7 +171,7 @@ def _publish(stage: Path, destination: Path) -> None:
 
 
 def backup_database(source: Path, destination: Path) -> BackupManifest:
-    """Copy closed/quiesced v3 evidence to a new file in a trusted directory.
+    """Copy closed/quiesced supported evidence to a fresh file in a trusted directory.
 
     The caller must exclude all other owners/writers for the whole operation;
     sidecar checks and fingerprints detect some violations, not process locking.
@@ -177,6 +184,8 @@ def backup_database(source: Path, destination: Path) -> BackupManifest:
             stage.touch(mode=0o600, exist_ok=False)
             _copy_database(source, stage, original.byte_count)
             manifest = _validate(stage)
+            if manifest.schema_version != original.schema_version:
+                raise StateError("backup schema changed")
             if _fingerprint(source) != original:
                 raise StateError("backup source changed")
             _publish(stage, destination)
@@ -186,7 +195,7 @@ def backup_database(source: Path, destination: Path) -> BackupManifest:
 
 
 def restore_database(source: Path, destination: Path, manifest: BackupManifest) -> None:
-    """Verify one backup and restore identical bytes to a fresh v3 database."""
+    """Verify one backup and restore identical bytes without migrating the destination."""
     try:
         _fresh(destination)
         if not isinstance(manifest, BackupManifest) or _fingerprint(source) != manifest:

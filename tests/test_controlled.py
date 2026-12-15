@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
+from taklebox.backup import backup_database, restore_database
 from taklebox.core.application import ApplicationContract, ApplicationObservation
 from taklebox.core.approval import OperatorDecision
 from taklebox.core.budget import BudgetLimits, BudgetStop
@@ -1026,7 +1027,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                     raise StateError("synthetic capture commit failure")
                 return super().commit_ledger(intent, terminal, delta, invoked_at=invoked_at)
 
-        self.state = ObservedState(self.path)
+        self.state: SQLiteStateStore = ObservedState(self.path)
         self.addCleanup(self.state.close)
         self.journal_samples: list[bytes] = []
         self.sql_samples: list[str] = []
@@ -1320,6 +1321,50 @@ class LedgerManagedControlledTests(ManagedControlledTests):
 
     ledger_enabled = True
 
+    async def test_restored_reference_does_not_restore_credentials(self) -> None:
+        self.seed()
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        snapshot = self.state.load(self.scope)
+        encoded = self.state.export_ledger_run(self.scope, self.run_id)
+        self.state.close()
+        source = self.path
+        original = source.read_bytes()
+        backup = source.with_name("managed-backup.sqlite3")
+        restored = source.with_name("managed-restored.sqlite3")
+        manifest = backup_database(source, backup)
+        backup_bytes = backup.read_bytes()
+        restore_database(backup, restored, manifest)
+        self.path = restored
+        self.state = SQLiteStateStore(restored)
+        self.addCleanup(self.state.close)
+        self.assertEqual(self.state.load(self.scope), snapshot)
+        self.assertEqual(self.state.export_ledger_run(self.scope, self.run_id), encoded)
+        self.secrets = InMemorySecretStore()
+        self.reviews.clear()
+        self.resolves.clear()
+        self.transport.calls.clear()
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                if replacement:
+                    self.secrets.put(self.secret_scope, self.value)
+                self.provider = Provider((self.proposal,))
+                self.run_id = f"restored:{replacement}"
+                await self.execute()
+                self.assertEqual(self.report.stop, StopReason.DENIED)
+                self.assertEqual(self.report.dispatched, 0)
+                self.assertEqual(self.provider.requests[0].tools, ())
+                self.assertEqual(self.state.load(self.scope), snapshot)
+                self.assertEqual(self.state.unresolved(self.scope), ())
+                self.assertEqual(self.transport.calls, [])
+                self.assertEqual(self.reviews, [])
+                self.assertEqual(self.resolves, [])
+                audit = replay_export(self.state.export_ledger_run(self.scope, self.run_id))
+                self.assertEqual(json.loads(audit.report)["observed_local_invocations"], 0)
+                self.assertFalse(self.value.value in audit.report, "canary in report")
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+
     async def test_ledger_local_refusal_has_no_invocation(self) -> None:
         self.seed()
         self.fail_resolution = True
@@ -1449,3 +1494,91 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
         self.assertEqual(self.state.unresolved(self.scope), (intent,))
         self.assertEqual(self.transport.calls, [REF])
         self.assert_no_canary()
+
+    async def test_restored_capture_evidence_and_canary_equivalence(self) -> None:
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        encoded = self.state.export_ledger_run(self.scope, "run")
+        replay = replay_export(encoded)
+        snapshot = self.state.load(self.scope)
+        self.state.close()
+        source = self.path
+        original = source.read_bytes()
+        backup = source.with_name("capture-backup.sqlite3")
+        restored = source.with_name("capture-restored.sqlite3")
+        manifest = backup_database(source, backup)
+        backup_bytes = backup.read_bytes()
+        restore_database(backup, restored, manifest)
+        self.path = restored
+        self.state = SQLiteStateStore(restored)
+        self.addCleanup(self.state.close)
+        self.assertEqual(self.state.load(self.scope), snapshot)
+        self.assertEqual(self.state.query_ledger_events(self.scope, "run"), replay.evidence.events)
+        restored_export = self.state.export_ledger_run(self.scope, "run")
+        self.assertEqual(restored_export, encoded)
+        self.assertEqual(replay_export(restored_export), replay)
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        for action in replay.evidence.actions:
+            self.assertEqual(self.state.read_terminal(action.intent.key), action.terminal)
+        self.assert_no_canary(encoded + replay.report + manifest.encode())
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+
+    async def test_restored_pending_and_unknown_block_without_retry(self) -> None:
+        self.fail_commit = True
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        (intent,) = self.state.unresolved(self.scope)
+        encoded = self.state.export_ledger_run(self.scope, "run")
+        before = self.state.query_ledger_events(self.scope, "run")
+        self.state.close()
+        source = self.path
+        original = source.read_bytes()
+        backup = source.with_name("pending-backup.sqlite3")
+        restored = source.with_name("pending-restored.sqlite3")
+        manifest = backup_database(source, backup)
+        backup_bytes = backup.read_bytes()
+        restore_database(backup, restored, manifest)
+        self.path = restored
+        self.state = SQLiteStateStore(restored)
+        self.addCleanup(self.state.close)
+        self.secrets = InMemorySecretStore()
+        self.assertEqual(self.state.export_ledger_run(self.scope, "run"), encoded)
+        self.assertEqual(self.state.unresolved(self.scope), (intent,))
+        self.assertIsNone(self.state.read_terminal(intent.key))
+        self.provider.requests.clear()
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.ledger_coverage, LedgerCoverage.NOT_STARTED)
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(self.transport.calls, [REF])
+        recovered = self.state.query_ledger_events(self.scope, "run")
+        self.assertEqual(recovered[:-2], before)
+        self.assertEqual(recovered[-2].kind, EventKind.RECOVERED_UNKNOWN)
+        self.assertEqual(recovered[-1].kind, EventKind.RUN_STOPPED)
+        unknown = self.state.read_terminal(intent.key)
+        assert unknown is not None
+        self.assertEqual(unknown.outcome.status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(self.state.load(self.scope).version, 0)
+        recovered_export = self.state.export_ledger_run(self.scope, "run")
+        self.state.close()
+        unknown_backup = source.with_name("unknown-backup.sqlite3")
+        unknown_restored = source.with_name("unknown-restored.sqlite3")
+        unknown_manifest = backup_database(restored, unknown_backup)
+        unknown_bytes = unknown_backup.read_bytes()
+        restore_database(unknown_backup, unknown_restored, unknown_manifest)
+        self.path = unknown_restored
+        self.state = SQLiteStateStore(unknown_restored)
+        self.addCleanup(self.state.close)
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(self.transport.calls, [REF])
+        self.assertEqual(self.state.unresolved(self.scope), (intent,))
+        self.assertEqual(self.state.read_terminal(intent.key), unknown)
+        self.assertEqual(self.state.export_ledger_run(self.scope, "run"), recovered_export)
+        audit = replay_export(recovered_export).report
+        self.assert_no_canary(encoded + recovered_export + audit)
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+        self.assertEqual(unknown_backup.read_bytes(), unknown_bytes)

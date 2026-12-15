@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from taklebox._state_codec import encode_intent
+from taklebox.backup import BackupManifest, backup_database, restore_database
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionOutcome,
@@ -491,6 +492,30 @@ os._exit(0)
                 db.execute("SELECT * FROM action_records ORDER BY sequence").fetchall(),
                 db.execute("SELECT * FROM reconciliation_records ORDER BY run_id").fetchall(),
             )
+        backup = self.path.with_name("legacy-v2-backup.sqlite3")
+        restored = self.path.with_name("legacy-v2-restored.sqlite3")
+        original = self.path.read_bytes()
+        manifest = backup_database(self.path, backup)
+        self.assertEqual(manifest.schema_version, 2)
+        restore_database(backup, restored, manifest)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), restored.read_bytes())
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(
+                (
+                    db.execute("SELECT * FROM state_snapshots ORDER BY scope").fetchall(),
+                    db.execute("SELECT * FROM action_records ORDER BY sequence").fetchall(),
+                    db.execute("SELECT * FROM reconciliation_records ORDER BY run_id").fetchall(),
+                ),
+                before,
+            )
+        with closing(SQLiteStateStore(restored)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.read_terminal(intent.key), unknown)
+            self.assertEqual(reopened.read_reconciliation(intent.key), review)
+            self.assertEqual(reopened.read_terminal(committed.key), terminal)
+            self.assertEqual(reopened.unresolved(SCOPE), (pending,))
         with closing(SQLiteStateStore(self.path)) as reopened:
             self.assertEqual(reopened.load(SCOPE), updated)
             self.assertEqual(reopened.read_terminal(intent.key), unknown)
@@ -537,8 +562,33 @@ os._exit(0)
                         "SELECT name, sql FROM sqlite_master ORDER BY name"
                     ).fetchall()
                     rows = db.execute("SELECT * FROM action_records").fetchall()
+                original = path.read_bytes()
+                backup = path.with_name(f"legacy-{version}-backup.sqlite3")
+                restored = path.with_name(f"legacy-{version}-restored.sqlite3")
+                manifest = backup_database(path, backup)
+                self.assertEqual(manifest.schema_version, version)
+                self.assertEqual(BackupManifest.decode(manifest.encode()), manifest)
+                backup_bytes = backup.read_bytes()
+                self.assertEqual(path.read_bytes(), original)
+                with self.assertRaises(StateError):
+                    restore_database(backup, restored, replace(manifest, schema_version=3))
+                self.assertFalse(restored.exists())
                 with self.assertRaises(StateError):
                     FailingMigration(path)
+                self.assertEqual(path.read_bytes(), original)
+                restore_database(backup, restored, manifest)
+                self.assertEqual(restored.read_bytes(), backup_bytes)
+                with closing(sqlite3.connect(restored)) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (version,))
+                    self.assertEqual(
+                        db.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall(),
+                        before,
+                    )
+                    self.assertEqual(db.execute("SELECT * FROM action_records").fetchall(), rows)
+                with closing(SQLiteStateStore(restored)) as reopened:
+                    self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+                    self.assertIsNone(reopened.read_terminal(intent.key))
+                self.assertEqual(backup.read_bytes(), backup_bytes)
                 with closing(sqlite3.connect(path)) as db:
                     self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (version,))
                     self.assertEqual(
@@ -556,6 +606,12 @@ os._exit(0)
             db.execute("DROP TABLE ledger_runs")
             db.execute("PRAGMA user_version = 2")
             db.execute("CREATE TABLE unexpected (value TEXT)")
+        original = self.path.read_bytes()
+        backup = self.path.with_name("invalid-legacy-backup.sqlite3")
+        with self.assertRaises(StateError):
+            backup_database(self.path, backup)
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.path.read_bytes(), original)
         with self.assertRaises(StateError):
             SQLiteStateStore(self.path)
         with closing(sqlite3.connect(self.path)) as db:
