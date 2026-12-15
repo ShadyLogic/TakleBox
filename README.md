@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0](docs/verification/m0-acceptance.md), [M1](docs/verification/m1-acceptance.md) and [M2](docs/verification/m2-acceptance.md) accepted and promoted. M2 delivers synthetic controlled execution with shared argument validation, default-deny policy, immutable single-use approvals, execution budgets and negative security regression coverage. [M3 credentials/state design accepted](docs/decisions/0004-credentials-state.md); [M3.1 scoped references and managed projection](docs/verification/m3-references.md) merged and verified; [M3.2a scoped store](docs/verification/m3-secret-store.md) merged and verified; [M3.2b reference-bound approvals](docs/verification/m3-reference-approval.md) merged and verified; [M3.2c capture and sanitization](docs/verification/m3-capture.md) candidate in review. No live inference, real service execution, production security guarantees or deployment have been validated.
+**Status:** [M0](docs/verification/m0-acceptance.md), [M1](docs/verification/m1-acceptance.md) and [M2](docs/verification/m2-acceptance.md) accepted and promoted. M2 delivers synthetic controlled execution with shared argument validation, default-deny policy, immutable single-use approvals, execution budgets and negative security regression coverage. [M3 credentials/state design accepted](docs/decisions/0004-credentials-state.md); [M3.1 scoped references and managed projection](docs/verification/m3-references.md) merged and verified; [M3.2a scoped store](docs/verification/m3-secret-store.md) merged and verified; [M3.2b reference-bound approvals](docs/verification/m3-reference-approval.md) merged and verified; [M3.2c capture and sanitization](docs/verification/m3-capture.md) merged and verified; [M3.3a state and intent contracts](docs/verification/m3-state-contracts.md) candidate in review. No live inference, real service execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -54,6 +54,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M3.2a secret store](docs/verification/m3-secret-store.md) | Synthetic scoped store and exact generation lifecycle |
 | [M3.2b reference approvals](docs/verification/m3-reference-approval.md) | Versioned reference-bound action and approval freshness |
 | [M3.2c capture](docs/verification/m3-capture.md) | Scoped capture staging and bounded selected result sanitization |
+| [M3.3a state contracts](docs/verification/m3-state-contracts.md) | Verified snapshots, deltas, provenance and dispatch intent |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
