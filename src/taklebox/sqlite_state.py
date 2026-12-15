@@ -584,6 +584,25 @@ class SQLiteStateStore:
             raise StateError("state version conflict")
         return updated
 
+    def _check_ledger_intent(self, intent: DispatchIntent, source: LedgerEvent) -> None:
+        binding = source.binding
+        if (
+            source.kind != EventKind.DISPATCH_INTENT
+            or binding is None
+            or binding.action_id != intent.key.action_id
+            or binding.action_digest != intent.action_digest
+            or binding.ref != intent.ref
+            or binding.actor_id != intent.action_scope.actor_id
+            or binding.snapshot_digest != intent.action_scope.snapshot_digest
+            or binding.config_version != intent.action_scope.config_version
+            or binding.policy_version != intent.action_scope.policy_version
+            or binding.integration_version != intent.action_scope.integration_version
+            or binding.state_version != intent.expected_version
+            or binding.effect != intent.effect
+            or source.observed_at != intent.created_at
+        ):
+            raise StateError("ledger dispatch intent mismatch")
+
     def commit_ledger(
         self,
         intent: DispatchIntent,
@@ -598,23 +617,7 @@ class SQLiteStateStore:
             run_id = intent.key.run_id
             _, history, _ = self._ledger_history(scope, run_id)
             source = history[-1]
-            binding = source.binding
-            if (
-                source.kind != EventKind.DISPATCH_INTENT
-                or binding is None
-                or binding.action_id != intent.key.action_id
-                or binding.action_digest != intent.action_digest
-                or binding.ref != intent.ref
-                or binding.actor_id != intent.action_scope.actor_id
-                or binding.snapshot_digest != intent.action_scope.snapshot_digest
-                or binding.config_version != intent.action_scope.config_version
-                or binding.policy_version != intent.action_scope.policy_version
-                or binding.integration_version != intent.action_scope.integration_version
-                or binding.state_version != intent.expected_version
-                or binding.effect != intent.effect
-                or source.observed_at != intent.created_at
-            ):
-                raise StateError("ledger terminal intent mismatch")
+            self._check_ledger_intent(intent, source)
             outcome = terminal.outcome
             evidence = OutcomeEvidence(
                 outcome.status,
@@ -675,6 +678,88 @@ class SQLiteStateStore:
             self._append_ledger(scope, run_id, tuple(events))
             return updated
 
+    def _ledger_unknown(
+        self,
+        intent: DispatchIntent,
+        terminal: TerminalRecord,
+        history: tuple[LedgerEvent, ...],
+    ) -> LedgerEvent:
+        dispatch = next(
+            (
+                event
+                for event in history
+                if event.kind == EventKind.DISPATCH_INTENT
+                and event.binding is not None
+                and event.binding.action_id == intent.key.action_id
+            ),
+            None,
+        )
+        if dispatch is None:
+            raise StateError("ledger dispatch unavailable")
+        self._check_ledger_intent(intent, dispatch)
+        outcome = terminal.outcome
+        evidence = OutcomeEvidence(
+            outcome.status,
+            outcome.evidence,
+            outcome.state_changed,
+            outcome.cause,
+        )
+        unknown = next(
+            (
+                event
+                for event in history
+                if event.attempt == dispatch.attempt
+                and event.kind in (EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN)
+                and event.outcome == evidence
+            ),
+            None,
+        )
+        if (
+            unknown is None
+            or outcome.status != ExecutionStatus.UNKNOWN
+            or unknown.observed_at != terminal.observed_at
+            or unknown.binding != dispatch.binding
+        ):
+            raise StateError("ledger unknown evidence mismatch")
+        return unknown
+
+    def _reconciled_event(
+        self,
+        intent: DispatchIntent,
+        terminal: TerminalRecord,
+        record: ReconciliationRecord,
+        history: tuple[LedgerEvent, ...],
+        sequence: int,
+    ) -> LedgerEvent:
+        source = self._ledger_unknown(intent, terminal, history)
+        outcome = record.terminal.outcome
+        correlation = next(
+            (
+                event.correlation_id
+                for event in reversed(history)
+                if event.attempt == source.attempt and event.correlation_id is not None
+            ),
+            None,
+        )
+        return LedgerEvent(
+            intent.scope,
+            intent.key.run_id,
+            sequence,
+            record.reviewed_at,
+            EventKind.RECONCILED,
+            attempt=source.attempt,
+            correlation_id=correlation,
+            binding=source.binding,
+            reviewer_id=record.reviewer_id,
+            outcome=OutcomeEvidence(
+                outcome.status,
+                outcome.evidence,
+                outcome.state_changed,
+                outcome.cause,
+            ),
+            source_sequence=source.sequence,
+        )
+
     def _read_reconciliation(
         self, intent: DispatchIntent, terminal: TerminalRecord | None
     ) -> ReconciliationRecord | None:
@@ -684,6 +769,18 @@ class SQLiteStateStore:
             (intent.key.run_id, intent.key.action_id),
         ).fetchone()
         if row is None:
+            if self._is_ledger_run(intent.key.run_id):
+                _, history, _ = self._ledger_history(intent.scope, intent.key.run_id)
+                if terminal is None:
+                    self._check_ledger_intent(intent, history[-1])
+                elif terminal.outcome.status == ExecutionStatus.UNKNOWN:
+                    source = self._ledger_unknown(intent, terminal, history)
+                    if any(
+                        event.kind == EventKind.RECONCILED
+                        and event.source_sequence == source.sequence
+                        for event in history
+                    ):
+                        raise StateError("missing ledger reconciliation record")
             return None
         if terminal is None:
             raise StateError("reconciliation without terminal")
@@ -696,6 +793,26 @@ class SQLiteStateStore:
             or self._load(intent.scope).version < updated.version
         ):
             raise StateError("invalid stored reconciliation")
+        if self._is_ledger_run(intent.key.run_id):
+            _, history, _ = self._ledger_history(intent.scope, intent.key.run_id)
+            source = self._ledger_unknown(intent, terminal, history)
+            event = next(
+                (
+                    item
+                    for item in history
+                    if item.kind == EventKind.RECONCILED
+                    and item.source_sequence == source.sequence
+                ),
+                None,
+            )
+            if event is None or event != self._reconciled_event(
+                intent,
+                terminal,
+                record,
+                history,
+                event.sequence,
+            ):
+                raise StateError("ledger reconciliation evidence mismatch")
         return record
 
     def read_reconciliation(self, key: ActionKey) -> ReconciliationRecord | None:
@@ -729,84 +846,162 @@ class SQLiteStateStore:
     def reconcile(self, record: ReconciliationRecord) -> StateSnapshot:
         """Atomically append reviewed evidence and update state, preserving UNKNOWN."""
         with self._transaction():
-            intent, status, terminal = self._stored_intent(record.terminal.key)
+            intent, _, _ = self._stored_intent(record.terminal.key)
             if self._is_ledger_run(intent.key.run_id):
                 raise StateError("ledger run requires atomic reconciliation")
+            return self._reconcile(record)
+
+    def _reconcile(self, record: ReconciliationRecord) -> StateSnapshot:
+        intent, status, terminal = self._stored_intent(record.terminal.key)
+        if status != ExecutionStatus.UNKNOWN.value or terminal is None:
+            raise StateError("reconciliation requires historical UNKNOWN")
+        if self._unresolved(intent.scope) != (intent,):
+            raise StateError("reconciliation not current")
+        snapshot = self._load(intent.scope)
+        updated = apply_reconciliation(snapshot, intent, terminal, record)
+        payload = encode_reconciliation(record)
+        state_payload = encode_snapshot(updated)
+        if (
+            decode_reconciliation(payload) != record
+            or decode_snapshot(state_payload) != updated
+        ):
+            raise StateError("invalid reconciliation encoding")
+        self._db.execute(
+            "INSERT INTO reconciliation_records(run_id, action_id, evidence_id, payload, "
+            "state_version) VALUES(?, ?, ?, ?, ?)",
+            (
+                intent.key.run_id,
+                intent.key.action_id,
+                record.evidence_id,
+                payload,
+                updated.version,
+            ),
+        )
+        result = self._db.execute(
+            "UPDATE state_snapshots SET version = ?, payload = ? WHERE scope = ? AND version = ?",
+            (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
+        )
+        if result.rowcount != 1:
+            raise StateError("reconciliation state version conflict")
+        return updated
+
+    def reconcile_ledger(self, record: ReconciliationRecord) -> StateSnapshot:
+        """Bind reviewed evidence to original UNKNOWN in the same state transaction."""
+        with self._transaction():
+            intent, status, terminal = self._stored_intent(record.terminal.key)
             if status != ExecutionStatus.UNKNOWN.value or terminal is None:
                 raise StateError("reconciliation requires historical UNKNOWN")
-            if self._unresolved(intent.scope) != (intent,):
-                raise StateError("reconciliation not current")
-            snapshot = self._load(intent.scope)
-            updated = apply_reconciliation(snapshot, intent, terminal, record)
-            payload = encode_reconciliation(record)
-            state_payload = encode_snapshot(updated)
-            if (
-                decode_reconciliation(payload) != record
-                or decode_snapshot(state_payload) != updated
-            ):
-                raise StateError("invalid reconciliation encoding")
-            self._db.execute(
-                "INSERT INTO reconciliation_records(run_id, action_id, evidence_id, payload, "
-                "state_version) VALUES(?, ?, ?, ?, ?)",
-                (
-                    intent.key.run_id,
-                    intent.key.action_id,
-                    record.evidence_id,
-                    payload,
-                    updated.version,
-                ),
+            _, history, _ = self._ledger_history(intent.scope, intent.key.run_id)
+            event = self._reconciled_event(
+                intent,
+                terminal,
+                record,
+                history,
+                len(history) + 1,
             )
-            result = self._db.execute(
-                "UPDATE state_snapshots SET version = ?, payload = ? "
-                "WHERE scope = ? AND version = ?",
-                (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
-            )
-            if result.rowcount != 1:
-                raise StateError("reconciliation state version conflict")
+            updated = self._reconcile(record)
+            self._append_ledger(intent.scope, intent.key.run_id, (event,))
             return updated
 
     def recover(self, scope: StateScope, observed_at: datetime) -> tuple[DispatchIntent, ...]:
         """Conservative restart recovery; requires exclusive trusted serial ownership."""
         with self._transaction():
-            snapshot = self._load(scope)
-            intents = self._unresolved(scope)
-            for intent in intents:
-                _, status, terminal = self._stored_intent(intent.key)
-                if intent.scope != scope or intent.expected_version != snapshot.version:
-                    raise StateError("recovery state mismatch")
-                if status == ExecutionStatus.UNKNOWN.value:
-                    if terminal is None:
-                        raise StateError("missing unknown terminal")
-                elif status == "PENDING":
-                    if self._is_ledger_run(intent.key.run_id):
-                        raise StateError("ledger run requires atomic recovery")
-                    outcome = ExecutionOutcome(
-                        intent.context, ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None
-                    )
-                    recovered = TerminalRecord(intent.key, outcome, observed_at)
-                    delta = StateDelta()
-                    if apply_terminal(snapshot, intent, recovered, delta) != snapshot:
-                        raise StateError("recovery cannot advance state")
-                    payload = encode_terminal(recovered)
-                    if decode_terminal(payload) != recovered:
-                        raise StateError("invalid recovery encoding")
-                    result = self._db.execute(
-                        "UPDATE action_records SET status = 'UNKNOWN', terminal = ?, "
-                        "delta = ?, state_version = ? "
-                        "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
-                        (
-                            payload,
-                            encode_delta(delta),
-                            snapshot.version,
-                            intent.key.run_id,
-                            intent.key.action_id,
-                        ),
-                    )
-                    if result.rowcount != 1:
-                        raise StateError("recovery record conflict")
+            return self._recover(scope, observed_at, ledger=False)
+
+    def recover_ledger(
+        self,
+        scope: StateScope,
+        observed_at: datetime,
+    ) -> tuple[DispatchIntent, ...]:
+        """Recover ledger or legacy pending evidence without inventing legacy events."""
+        with self._transaction():
+            return self._recover(scope, observed_at, ledger=True)
+
+    def _recover(
+        self,
+        scope: StateScope,
+        observed_at: datetime,
+        *,
+        ledger: bool,
+    ) -> tuple[DispatchIntent, ...]:
+        snapshot = self._load(scope)
+        intents = self._unresolved(scope)
+        for intent in intents:
+            _, status, terminal = self._stored_intent(intent.key)
+            if intent.scope != scope or intent.expected_version != snapshot.version:
+                raise StateError("recovery state mismatch")
+            if status == ExecutionStatus.UNKNOWN.value:
+                if terminal is None:
+                    raise StateError("missing unknown terminal")
+            elif status == "PENDING":
+                ledger_owned = self._is_ledger_run(intent.key.run_id)
+                if ledger_owned and not ledger:
+                    raise StateError("ledger run requires atomic recovery")
+                outcome = ExecutionOutcome(
+                    intent.context, ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None
+                )
+                recovered = TerminalRecord(intent.key, outcome, observed_at)
+                delta = StateDelta()
+                if apply_terminal(snapshot, intent, recovered, delta) != snapshot:
+                    raise StateError("recovery cannot advance state")
+                if ledger_owned:
+                    self._recover_ledger_intent(intent, recovered)
                 else:
-                    raise StateError("unexpected recovery status")
-            return intents
+                    self._recover_legacy_intent(intent, recovered, snapshot, delta)
+            else:
+                raise StateError("unexpected recovery status")
+        return intents
+
+    def _recover_legacy_intent(
+        self,
+        intent: DispatchIntent,
+        recovered: TerminalRecord,
+        snapshot: StateSnapshot,
+        delta: StateDelta,
+    ) -> None:
+        payload = encode_terminal(recovered)
+        if decode_terminal(payload) != recovered:
+            raise StateError("invalid recovery encoding")
+        result = self._db.execute(
+            "UPDATE action_records SET status = 'UNKNOWN', terminal = ?, "
+            "delta = ?, state_version = ? "
+            "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
+            (
+                payload,
+                encode_delta(delta),
+                snapshot.version,
+                intent.key.run_id,
+                intent.key.action_id,
+            ),
+        )
+        if result.rowcount != 1:
+            raise StateError("recovery record conflict")
+
+    def _recover_ledger_intent(self, intent: DispatchIntent, terminal: TerminalRecord) -> None:
+        scope = intent.scope
+        run_id = intent.key.run_id
+        _, history, _ = self._ledger_history(scope, run_id)
+        source = history[-1]
+        self._check_ledger_intent(intent, source)
+        recovered = replace(
+            source,
+            sequence=source.sequence + 1,
+            observed_at=terminal.observed_at,
+            kind=EventKind.RECOVERED_UNKNOWN,
+            reason=EventReason.UNCERTAIN,
+            outcome=OutcomeEvidence(ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None),
+            source_sequence=source.sequence,
+        )
+        stopped = LedgerEvent(
+            scope,
+            run_id,
+            recovered.sequence + 1,
+            terminal.observed_at,
+            EventKind.RUN_STOPPED,
+            reason=EventReason.UNCERTAIN,
+        )
+        self._commit(intent, terminal, StateDelta())
+        self._append_ledger(scope, run_id, (recovered, stopped))
 
     def read_terminal(self, key: ActionKey) -> TerminalRecord | None:
         """Read an existing action's terminal evidence; pending returns None."""
