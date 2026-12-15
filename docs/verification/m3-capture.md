@@ -1,6 +1,6 @@
 # M3.2c selected capture and sanitization
 
-Date: 2026-12-15. Status: candidate; R07 partial, candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #33; R07 partial.
 
 Baseline 57e9285442479625c583214f62c53c6a80be9158, [CI 49586915802](https://github.com/ShadyLogic/TakleBox/actions/runs/49586915802) PASS. [M3.2b receipt](m3-reference-approval.md) records exact candidate and integration.
 
@@ -14,10 +14,14 @@ Limitations: arbitrary unknown strings, transformed/split/novel encodings and di
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Capture binding | Exact source/target scope, verified application success and context, no overwrite | NOT RUN |
-| Selected projection | Reject overlapping, absent or malformed fields; discard raw content and unselected fields | NOT RUN |
-| Known-value echoes | Reject raw and supported encoded canaries and earlier known values before write | NOT RUN |
-| Failure boundary | Fixed storage diagnostic without raw value or chained backend exception; no retry | NOT RUN |
-| Regression | Existing tests and both locked CI jobs | NOT RUN |
+| Capture binding | Exact source/target scope, verified application success and context, no overwrite | PASS |
+| Selected projection | Reject overlapping, absent or malformed fields; discard raw content and unselected fields | PASS |
+| Known-value echoes | Reject raw and supported encoded canaries and earlier known values before write | PASS |
+| Failure boundary | Fixed storage diagnostic without raw value or chained backend exception; no retry | PASS |
+| Regression | Existing tests and both locked CI jobs | PASS |
 
 GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock. Synthetic generated canaries only, no network or I/O in new unit tests. Static review and line length check at authoring; local locked execution NOT RUN. No new dependencies, workflow or repository settings.
+
+## Final M3.2c receipt
+
+PR #33 head 1a92dfe1031913d803afc47311f0b9e6747bdc1c [CI 49587628972](https://github.com/ShadyLogic/TakleBox/actions/runs/49587628972) PASS; integrated dev 8cb64a54097d769d97fcc9064ad225e2115e3d7f [CI 49587889793](https://github.com/ShadyLogic/TakleBox/actions/runs/49587889793) PASS. Both jobs, zero file differences; 129 tests/302 subtests, strict mypy 38 files, Ruff and both audits PASS. Synthetic scope only.
