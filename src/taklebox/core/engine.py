@@ -1,4 +1,4 @@
-"""Single bounded synthetic execution path; optional durable nonsecret state."""
+"""Single bounded synthetic execution path with optional state and scoped credentials."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -25,6 +25,7 @@ from taklebox.core.contracts import (
     Role,
     ToolRef,
 )
+from taklebox.core.credentials import CredentialError, ManagedProjection, SecretRef, SecretScope
 from taklebox.core.policy import (
     ActionEffect,
     ActionScope,
@@ -37,6 +38,7 @@ from taklebox.core.policy import (
 )
 from taklebox.core.ports import InferenceProvider, ToolTransport
 from taklebox.core.registry import RegistryError, ToolRegistry
+from taklebox.core.secret_store import SecretStore, SecretValue
 from taklebox.core.state import (
     DispatchIntent,
     StateDelta,
@@ -182,6 +184,76 @@ def _render(raw: RawToolResult, fields: tuple[str, ...]) -> str:
     ).text
 
 
+def _project_controlled(
+    policy: PolicySnapshot,
+    registry: ToolRegistry,
+    target: FixtureTarget,
+    snapshot: StateSnapshot | None,
+    store: SecretStore | None,
+) -> tuple[tuple[ProjectedTool, ...], dict[str, tuple[SecretRef, ...]]]:
+    grants = {
+        grant.ref: grant
+        for grant in policy.grants
+        if grant.ref.server_id == target.server_id
+        and grant.destination == target.destination
+        and grant.effect != ActionEffect.DESTRUCTIVE
+        and (not grant.managed_fields or (snapshot is not None and store is not None))
+    }
+    tools: list[ProjectedTool] = []
+    bindings: dict[str, tuple[SecretRef, ...]] = {}
+    for tool in registry.project(tuple(grants)):
+        grant = grants[tool.ref]
+        if not grant.managed_fields:
+            tools.append(tool)
+            continue
+        if snapshot is None or store is None:
+            continue
+        try:
+            scopes = tuple(
+                SecretScope(policy.scope.agent_id, tool.ref, target.destination, name)
+                for name in grant.managed_fields
+            )
+            references = tuple(store.current(scope) for scope in scopes)
+            if not snapshot.contains_references(references):
+                continue
+            plan = ManagedProjection(
+                policy.scope.agent_id,
+                tool.ref,
+                target.destination,
+                registry.resolve(tool.alias).effective_schema,
+                grant.managed_fields,
+                references,
+            )
+            tools.append(plan.project(registry))
+            bindings[tool.alias] = references
+        except Exception:
+            # Unavailable or malformed bindings are never exposed.
+            continue
+    return tuple(tools), bindings
+
+
+def _resolve_arguments(
+    action: EffectiveAction, schema: JsonObject, store: SecretStore | None
+) -> JsonObject:
+    if not action.secret_references:
+        return action.arguments
+    if store is None:
+        raise CredentialError("credential store required")
+    data = action.arguments.to_mapping()
+    for reference in action.secret_references:
+        scope = reference.scope
+        if scope.field_name in data or store.current(scope) != reference:
+            raise CredentialError("invalid managed argument binding")
+        value = store.resolve(scope, reference)
+        if not isinstance(value, SecretValue):
+            raise CredentialError("invalid resolved value")
+        data[scope.field_name] = value.value
+    arguments = JsonObject.from_mapping(data)
+    if not validate_arguments(arguments, schema):
+        raise CredentialError("invalid resolved arguments")
+    return arguments
+
+
 def _check_cancellation() -> None:
     task = asyncio.current_task()
     if task is not None and task.cancelling():
@@ -210,8 +282,11 @@ async def run_controlled(
     prepare_arguments: PrepareArguments | None = None,
     approval_ttl: float = 30,
     state_store: StateStore | None = None,
+    secret_store: SecretStore | None = None,
 ) -> RunReport:
-    """Compose policy, approval, budget and optional state for synthetic fixtures."""
+    """Compose policy, approval, budget, state and scoped synthetic credentials."""
+    if secret_store is not None and state_store is None:
+        return RunReport(StopReason.DENIED, (), 0)
     loop = asyncio.get_running_loop()
     try:
         budget = RunBudget(context.deadline, limits, clock=loop.time)
@@ -290,15 +365,9 @@ async def run_controlled(
                         return report(StopReason.DENIED)
                     run_scope = scope
                     snapshot = checked_state(scope, policy.scope.state_version)
-                refs = tuple(
-                    grant.ref
-                    for grant in policy.grants
-                    if grant.ref.server_id == target.server_id
-                    and grant.destination == target.destination
-                    and grant.effect != ActionEffect.DESTRUCTIVE
-                    and not grant.managed_fields
+                projected, bindings = _project_controlled(
+                    policy, registry, target, snapshot, secret_store
                 )
-                projected = registry.project(refs)
             except (PolicyError, RegistryError, StateError):
                 return report(StopReason.DENIED)
             exposed = {tool.alias: tool for tool in projected}
@@ -351,18 +420,30 @@ async def run_controlled(
                 return refusal(pending, ExecutionStatus.INVALID)
             seen.add(proposal.call_id)
             descriptor = registry.resolve(tool.alias)
-            if not validate_arguments(proposal.arguments, descriptor.effective_schema):
-                return refusal(pending, ExecutionStatus.INVALID)
+            expected_references = bindings.get(tool.alias, ())
+            if not expected_references:
+                if not validate_arguments(proposal.arguments, descriptor.effective_schema):
+                    return refusal(pending, ExecutionStatus.INVALID)
             try:
-                action = policy.prepare(registry, proposal, target.destination, f"action:{turn}")
+                action = policy.prepare(
+                    registry, proposal, target.destination, f"action:{turn}", store=secret_store
+                )
+                if set(action.secret_references) != set(expected_references):
+                    return refusal(pending, ExecutionStatus.DENIED)
+                if action.secret_references:
+                    if snapshot is None:
+                        return refusal(pending, ExecutionStatus.DENIED)
+                    if not snapshot.contains_references(action.secret_references):
+                        return refusal(pending, ExecutionStatus.DENIED)
                 if prepare_arguments is not None:
                     arguments = prepare_arguments(action)
                     if not isinstance(arguments, JsonObject):
                         return refusal(pending, ExecutionStatus.INVALID)
                     action = replace(action, arguments=arguments)
-                if not validate_arguments(action.arguments, descriptor.effective_schema):
+                schema = tool.schema if expected_references else descriptor.effective_schema
+                if not validate_arguments(action.arguments, schema):
                     return refusal(pending, ExecutionStatus.INVALID)
-                verdict = policy.evaluate(action, registry)
+                verdict = policy.evaluate(action, registry, store=secret_store)
             except (PolicyError, RegistryError):
                 return refusal(pending, ExecutionStatus.DENIED)
             if verdict.decision == Decision.DENY:
@@ -389,6 +470,7 @@ async def run_controlled(
                         registry,
                         decision,
                         ttl_seconds=approval_ttl,
+                        store=secret_store,
                     )
                 except TimeoutError:
                     charge_error()
@@ -399,7 +481,7 @@ async def run_controlled(
             # The trusted caller provides the current policy again after any await.
             # No await between freshness/approval checks and the transport invocation.
             fresh_policy, fresh_registry = current()
-            if fresh_policy.evaluate(action, fresh_registry) != verdict:
+            if fresh_policy.evaluate(action, fresh_registry, store=secret_store) != verdict:
                 return refusal(pending, ExecutionStatus.DENIED)
             if action.ref.server_id != target.server_id or action.destination != target.destination:
                 return refusal(pending, ExecutionStatus.DENIED)
@@ -411,7 +493,8 @@ async def run_controlled(
             budget.check_dispatch()
             _check_cancellation()
             if verdict.decision == Decision.APPROVAL_REQUIRED:
-                if book.consume(action, fresh_policy, fresh_registry) != ApprovalCheck.APPROVED:
+                approval = book.consume(action, fresh_policy, fresh_registry, store=secret_store)
+                if approval != ApprovalCheck.APPROVED:
                     return refusal(pending, ExecutionStatus.DENIED)
             deadline = budget.reserve_dispatch()
             call_context = operation(f"call:{turn}", deadline)
@@ -439,23 +522,60 @@ async def run_controlled(
                         if state_store.unresolved(intent.scope) != (intent,):
                             raise StateError("dispatch intent no longer current")
                         latest_policy, latest_registry = current()
-                        if latest_policy.evaluate(action, latest_registry) != verdict:
+                        latest_verdict = latest_policy.evaluate(
+                            action, latest_registry, store=secret_store
+                        )
+                        if latest_verdict != verdict:
                             raise StateError("policy changed after intent")
                         if approval_record is not None:
                             if loop.time() >= approval_record.expires_at:
                                 raise StateError("approval expired after intent")
                         budget.check()
-                    _check_cancellation()
-                    sent = True
-                    dispatched += 1
-                    raw = await target.transport.call(action.ref, action.arguments, call_context)
+                    wire_arguments = _resolve_arguments(
+                        action, descriptor.effective_schema, secret_store
+                    )
+                    try:
+                        if action.secret_references:
+                            if state_store is None or intent is None or snapshot is None:
+                                raise StateError("managed dispatch intent required")
+                            if state_store.load(intent.scope) != snapshot:
+                                raise StateError("state changed during resolution")
+                            if state_store.unresolved(intent.scope) != (intent,):
+                                raise StateError("intent changed during resolution")
+                            final_policy, final_registry = current()
+                            final_verdict = final_policy.evaluate(
+                                action, final_registry, store=secret_store
+                            )
+                            if final_verdict != verdict or approval_record is None:
+                                raise CredentialError("managed authorization changed")
+                            if loop.time() >= approval_record.expires_at:
+                                raise CredentialError("managed approval expired")
+                            budget.check()
+                        _check_cancellation()
+                        sent = True
+                        dispatched += 1
+                        raw = await target.transport.call(action.ref, wire_arguments, call_context)
+                    finally:
+                        del wire_arguments
                 _check_cancellation()
                 if raw.context != call_context:
                     raise ValueError("invalid tool correlation")
                 evidence = EvidenceLevel.PROTOCOL
                 if raw.is_error:
                     raise ValueError("unverified tool effect")
-                rendered = _render(raw, selections.get(action.ref, ()))
+                if secret_store is None:
+                    rendered = _render(raw, selections.get(action.ref, ()))
+                else:
+                    # Until typed classification/capture integration, publish no raw fields
+                    # from any call in a credential-enabled run, including unrelated tools.
+                    rendered = JsonObject.from_mapping(
+                        {
+                            "status": "SUCCESS",
+                            "evidence": "PROTOCOL",
+                            "state_changed": None,
+                            "data": {},
+                        }
+                    ).text
                 budget.finish_dispatch(_size(rendered))
             except asyncio.CancelledError:
                 outcome = ExecutionOutcome(
