@@ -62,9 +62,7 @@ class InMemorySecretStore:
     def resolve(self, scope: SecretScope, reference: SecretRef) -> SecretValue:
         return self._exact_entry(scope, reference).value
 
-    def rotate(
-        self, scope: SecretScope, reference: SecretRef, value: SecretValue
-    ) -> SecretRef:
+    def rotate(self, scope: SecretScope, reference: SecretRef, value: SecretValue) -> SecretRef:
         self._exact_entry(scope, reference)
         self._validate_value(value)
         if reference.generation >= MAX_GENERATION:
