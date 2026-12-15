@@ -22,3 +22,5 @@ Milestone / requirement IDs; candidate SHA; environment; fixture versions; comma
 M2 security and regression acceptance matrix: [ADR 0003](../decisions/0003-controlled-execution.md). M2.1-M2.5 merged and verified; see [M2.5 receipt](m2-controlled-execution.md). [M2.6 negative security verification](m2-security-matrix.md) merged and verified; [M2 accepted and promoted](m2-acceptance.md); M3 verification remains planned.
 
 M3 proposed R07-R09 verification: [ADR 0004](../decisions/0004-credentials-state.md). Credential projection/scope/version checks, canary scanning, verified state/intent atomicity, restart and reconciliation matrices are NOT RUN. Keep existing M2 gates; no live secret or service evidence.
+
+[M3.1 reference and managed projection matrix](m3-references.md) candidate NOT RUN; store, capture, canary and integrated credential dispatch remain later increments.
