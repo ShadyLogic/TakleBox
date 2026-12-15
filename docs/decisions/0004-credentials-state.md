@@ -1,6 +1,6 @@
 # ADR 0004: M3 scoped credentials, verified state and recovery
 
-Date: 2026-12-15. Status: ACCEPTED via PR #29 on 2026-12-15; [M3.1 candidate](../verification/m3-references.md) in review; M3.2-M3.6 NOT RUN. [M2 accepted and promoted](../verification/m2-acceptance.md), closure docs PR #28 integrated at b9909b0121621450017e498dc90469535c1f872f, [CI 49579725737](https://github.com/ShadyLogic/TakleBox/actions/runs/49579725737) PASS (both jobs, 105 tests/215 subtests, strict mypy 30 files). PR #28 head 96cc76ef48da127295170fbebf405d94fadab5da, [CI 49579535025](https://github.com/ShadyLogic/TakleBox/actions/runs/49579535025) PASS; zero file differences.
+Date: 2026-12-15. Status: ACCEPTED via PR #29 on 2026-12-15; [M3.1](../verification/m3-references.md) merged and verified; [M3.2a candidate](../verification/m3-secret-store.md) in review; remaining M3.2-M3.6 NOT RUN. [M2 accepted and promoted](../verification/m2-acceptance.md), closure docs PR #28 integrated at b9909b0121621450017e498dc90469535c1f872f, [CI 49579725737](https://github.com/ShadyLogic/TakleBox/actions/runs/49579725737) PASS (both jobs, 105 tests/215 subtests, strict mypy 30 files). PR #28 head 96cc76ef48da127295170fbebf405d94fadab5da, [CI 49579535025](https://github.com/ShadyLogic/TakleBox/actions/runs/49579535025) PASS; zero file differences.
 
 ## Context and decisions proposed
 
@@ -29,7 +29,9 @@ Alternatives: storing credential values in the state database makes backup, logg
 | Increment | Scope and expected tests |
 | --- | --- |
 | M3.1 | Scoped versioned reference and managed projection contracts; reject wrong scope/field/version, model-injected managed argument, missing binding and unsupported schema; maintain v1 compatibility |
-| M3.2 | Synthetic separate store, exact version resolution, reference-bearing action binding and approval freshness, selected capture and sanitized rendering; cross-scope and canary negative tests |
+| M3.2a | Synthetic separate store and exact version resolution, rotation and revocation; cross-scope negative tests |
+| M3.2b | Reference-bearing action binding and approval freshness |
+| M3.2c | Selected capture, sanitized rendering and canary negative tests |
 | M3.3 | Typed verified outcome/state delta and intent/storage ports; SQLite adapter with atomic terminal event/delta, expected-version and duplicate constraints, unavailable/corrupt store fail closed |
 | M3.4 | Compose credential/state path into existing executor: post-approval scoped resolve, final schema, intent before dispatch, verified commit before result; preserve M2 tests and SDK wire fixture; synthetic end-to-end capture then use |
 | M3.5 | Restart and explicit reconciliation: injected failures and process termination at intent/send/terminal boundaries, pending UNKNOWN, no retry, state conflict/atomicity, missing secret after restart, evidence-based unblock |

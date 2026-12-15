@@ -1,6 +1,6 @@
 # M3.1 scoped references and managed projection
 
-Date: 2026-12-15. Status: candidate, R07 partial; candidate CI NOT RUN at authoring.
+Date: 2026-12-15. Status: merged and verified via PR #30; R07 partial.
 
 Baseline ADR 0004 and merge recommendation amendment accepted via PR #29 on 2026-12-15 at 15:55:55 UTC. Head e4568c8387adf985122b617868759014e759d459 [CI 49581971151](https://github.com/ShadyLogic/TakleBox/actions/runs/49581971151) PASS; integrated dev b28cf5936238c7af4d930229c86949e3b57e1bc7 [CI 49582426855](https://github.com/ShadyLogic/TakleBox/actions/runs/49582426855) PASS. Both jobs, zero file differences; 105 tests/215 subtests, strict mypy 30 files, audits and clean wheel PASS.
 
@@ -14,9 +14,13 @@ ManagedProjection retains authoritative schema digest and registry alias/ref, de
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Scoped reference | Bounds, immutable identity, wrong scope, unsupported versions, bool generation and stale generation | NOT RUN |
-| Managed projection | Exact authoritative ref, unchanged ordinary projection, required and optional managed strings removed, wrong/duplicate/missing bindings or unsupported schema denied | NOT RUN |
-| Nonsecret validation | Model-supplied managed fields, wrong scope, replacement/stale reference, malformed arguments rejected; matching current set independent of ordering | NOT RUN |
-| Regression | Existing M2 v1 behavior, SDK loopback and both locked CI jobs | NOT RUN |
+| Scoped reference | Bounds, immutable identity, wrong scope, unsupported versions, bool generation and stale generation | PASS |
+| Managed projection | Exact authoritative ref, unchanged ordinary projection, required and optional managed strings removed, wrong/duplicate/missing bindings or unsupported schema denied | PASS |
+| Nonsecret validation | Model-supplied managed fields, wrong scope, replacement/stale reference, malformed arguments rejected; matching current set independent of ordering | PASS |
+| Regression | Existing M2 v1 behavior, SDK loopback and both locked CI jobs | PASS |
 
 CI environment unchanged: GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0 and committed lock. Unit fixtures use reference metadata and mock proposal strings only, no credential values, network or I/O. Static review only at authoring; no local Python 3.12 execution claimed. No dependencies, workflow or settings changes. M3.2 adds scoped store, resolution, reference-bound action/approval, capture and sanitization; M3.4 composes the existing executor. No live credentials, production store, durable state or deployment.
+
+## Final M3.1 receipt
+
+PR #30 head 92f2b91c20072cda8c03b04e305c19307c9b7174 [CI 49583175523](https://github.com/ShadyLogic/TakleBox/actions/runs/49583175523) PASS; integrated dev 7e339b032cd6d888e018a2da93d06752af4730f6 [CI 49583651197](https://github.com/ShadyLogic/TakleBox/actions/runs/49583651197) PASS. Both jobs, zero file differences; 112 tests/256 subtests, strict mypy 32 files, Ruff, audits and clean wheel PASS. Synthetic scope only.
