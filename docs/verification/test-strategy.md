@@ -54,3 +54,5 @@ M4.3c [bounded executor context](m4-context-executor.md) merged and verified. M4
 M4.4a [offline export](m4-run-export.md) merged and verified. M4.4b [offline replay/reporting](m4-replay.md) candidate; backup/restore and final matrix NOT RUN.
 
 M4.4b [offline replay/reporting](m4-replay.md) merged and verified. M4.5a [bounded v3 backup/restore](m4-backup.md) candidate; migration and restored-runtime recovery/credential matrix and M4.6 remain NOT RUN.
+
+M4.5a [bounded v3 backup/restore](m4-backup.md) merged and verified. M4.5b [legacy and runtime restore](m4-restore.md) candidate; M4.6 and M4 acceptance remain NOT RUN.
