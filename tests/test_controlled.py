@@ -1,8 +1,10 @@
 """Composition tests for the single controlled synthetic execution path."""
 
 import asyncio
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from taklebox.core.approval import OperatorDecision
 from taklebox.core.budget import BudgetLimits, BudgetStop
@@ -40,6 +42,15 @@ from taklebox.core.policy import (
     registry_digest,
 )
 from taklebox.core.registry import ToolRegistry
+from taklebox.core.state import (
+    DispatchIntent,
+    StateDelta,
+    StateError,
+    StateScope,
+    StateSnapshot,
+    TerminalRecord,
+)
+from taklebox.sqlite_state import SQLiteStateStore
 
 SCHEMA = JsonObject(
     '{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}'
@@ -533,3 +544,145 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.outcomes[0].status, ExecutionStatus.UNKNOWN)
         self.assertIsNone(report.outcomes[0].state_changed)
         self.assertEqual(report.outcomes[0].cause, FailureKind.TIMEOUT)
+
+
+class DurableControlledTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "controlled.sqlite3"
+        self.scope = StateScope("agent", "alpha", "synthetic")
+        self.grant = PolicyGrant(REF, "synthetic", ActionEffect.MUTATION)
+        self.policy = PolicySnapshot(replace(SCOPE, state_version="0"), (self.grant,))
+        self.transport = Transport()
+        self.provider = Provider((proposal(),))
+
+    async def approve(self, action: EffectiveAction) -> OperatorDecision:
+        return OperatorDecision.APPROVE
+
+    async def execute(self, store: SQLiteStateStore, limits: BudgetLimits | None = None) -> None:
+        if limits is None:
+            limits = BudgetLimits()
+        selection = FixtureGrant(REF, ("value",))
+        target = FixtureTarget("alpha", "synthetic", self.transport, (selection,))
+        self.report = await run_controlled(
+            self.provider,
+            target,
+            lambda: (self.policy, REGISTRY),
+            "lookup",
+            context(),
+            limits,
+            input_bound=fixture_input_bound,
+            approve=self.approve,
+            state_store=store,
+        )
+
+    async def test_intent_before_send_terminal_before_publication(self) -> None:
+        store = SQLiteStateStore(self.path)
+        self.addCleanup(store.close)
+        case = self
+        observed: list[DispatchIntent] = []
+
+        class ObservedTransport(Transport):
+            async def call(
+                self, tool: ToolRef, arguments: JsonObject, context: OperationContext
+            ) -> RawToolResult:
+                (intent,) = store.unresolved(case.scope)
+                case.assertEqual(intent.context, context)
+                case.assertEqual(intent.approver_id, "fixture-operator")
+                case.assertIsNone(store.read_terminal(intent.key))
+                observed.append(intent)
+                return await super().call(tool, arguments, context)
+
+        class ObservedProvider(Provider):
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                if self.requests:
+                    terminal = store.read_terminal(observed[0].key)
+                    assert terminal is not None
+                    case.assertEqual(terminal.outcome.evidence, EvidenceLevel.PROTOCOL)
+                    case.assertEqual(store.unresolved(case.scope), ())
+                    case.assertEqual(store.load(case.scope).version, 0)
+                return await super().generate(request)
+
+        self.transport = ObservedTransport()
+        self.provider = ObservedProvider((proposal(),))
+        await self.execute(store)
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(len(self.provider.requests), 2)
+
+    async def test_begin_failure_has_no_dispatch(self) -> None:
+        class FailedBegin(SQLiteStateStore):
+            def begin(self, intent: DispatchIntent) -> None:
+                raise StateError("synthetic begin failure")
+
+        store = FailedBegin(self.path)
+        self.addCleanup(store.close)
+        await self.execute(store)
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(store.unresolved(self.scope), ())
+
+    async def test_commit_failure_blocks_publication_and_reopen(self) -> None:
+        class FailedCommit(SQLiteStateStore):
+            def commit(
+                self, intent: DispatchIntent, terminal: TerminalRecord, delta: StateDelta
+            ) -> StateSnapshot:
+                raise StateError("synthetic commit failure")
+
+        store = FailedCommit(self.path)
+        self.addCleanup(store.close)
+        await self.execute(store)
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(self.report.outcomes[0].status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(len(self.provider.requests), 1)
+        (intent,) = store.unresolved(self.scope)
+        self.assertIsNone(store.read_terminal(intent.key))
+        store.close()
+        reopened = SQLiteStateStore(self.path)
+        self.addCleanup(reopened.close)
+        self.provider = Provider((proposal(),))
+        await self.execute(reopened)
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(self.transport.calls, [REF])
+
+    async def test_policy_change_after_begin_records_no_send(self) -> None:
+        case = self
+        observed: list[DispatchIntent] = []
+
+        class ChangedPolicy(SQLiteStateStore):
+            def begin(self, intent: DispatchIntent) -> None:
+                super().begin(intent)
+                observed.append(intent)
+                case.policy = replace(case.policy, grants=())
+
+        store = ChangedPolicy(self.path)
+        self.addCleanup(store.close)
+        await self.execute(store)
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.transport.calls, [])
+        terminal = store.read_terminal(observed[0].key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.status, ExecutionStatus.DENIED)
+        self.assertEqual(store.unresolved(self.scope), ())
+
+    async def test_timeout_persists_unknown_without_retry(self) -> None:
+        store = SQLiteStateStore(self.path)
+        self.addCleanup(store.close)
+        self.transport.mode = "timeout"
+        await self.execute(store, BudgetLimits(request_timeout=0.25))
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(len(self.provider.requests), 1)
+        (intent,) = store.unresolved(self.scope)
+        terminal = store.read_terminal(intent.key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(terminal.outcome.cause, FailureKind.TIMEOUT)
+        self.assertEqual(store.load(self.scope).version, 0)
