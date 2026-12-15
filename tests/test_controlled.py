@@ -560,12 +560,11 @@ class DurableControlledTests(unittest.IsolatedAsyncioTestCase):
     async def approve(self, action: EffectiveAction) -> OperatorDecision:
         return OperatorDecision.APPROVE
 
-    async def execute(
-        self, store: SQLiteStateStore, limits: BudgetLimits = BudgetLimits()
-    ) -> None:
-        target = FixtureTarget(
-            "alpha", "synthetic", self.transport, (FixtureGrant(REF, ("value",)),)
-        )
+    async def execute(self, store: SQLiteStateStore, limits: BudgetLimits | None = None) -> None:
+        if limits is None:
+            limits = BudgetLimits()
+        selection = FixtureGrant(REF, ("value",))
+        target = FixtureTarget("alpha", "synthetic", self.transport, (selection,))
         self.report = await run_controlled(
             self.provider,
             target,
