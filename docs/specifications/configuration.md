@@ -21,3 +21,7 @@ Profiles may map JSON paths to secret capture, inject references into accepted s
 ## Native and programmable adapters
 Generic MCP config works without a domain profile where semantics are compatible; classify unknown domain effects as uncertain. Programmable hooks are locally installed trusted code, pinned/versioned and explicitly enabled; no remote dynamic plugins. They must pass conformance tests and cannot introduce bypass paths. Multiple servers may be configured; cross-server data sharing defaults to deny and requires explicit policy.
 
+
+## M5 design candidate
+
+See [ADR 0006](../decisions/0006-local-runtime-reference-integration.md). Prefer native configuration, then declarative profiles, then explicit trusted local hooks. Model choice and local endpoint are configuration, never core constants. Unsupported schemas, profiles or accounting fail closed. Parser and CLI extensions require versioned reviewed contracts and conformance tests; this design alone adds no accepted fields or executable command.

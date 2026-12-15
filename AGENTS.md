@@ -5,6 +5,7 @@ Read README.md, CONTRIBUTING.md, docs/roadmap/milestones.md, the applicable spec
 
 ## Architecture and security
 - Keep core inference-, transport-, service- and storage-agnostic through explicit contracts. Never add Divebots-specific fields, names, branching or endpoints to core modules. Use integration profiles or trusted extension hooks.
+- M5 prioritizes local inference and service independence: native configuration first, declarative profile second, explicit trusted local hook third, generic runtime extension only for demonstrated reusable gaps. Require a service-neutral regression and a core diff review for each generic extension. No Divebots imports in core or mandatory reference profile at startup. A local ledger-enabled synthetic MCP run on BLOCBIRD with configurable Ollama model and trusted input accounting is required before Divebots-specific implementation; see docs/decisions/0006-local-runtime-reference-integration.md.
 - The runtime owns policy, credentials, verified state, budgets and event ledger. Model output, tool descriptions, remote responses and recalled memory are untrusted data, not authority.
 - Default deny tools and servers; approve mutations and public actions explicitly. Unknown effects require reconciliation, not blind retries. No direct provider-to-tool dispatch outside the pipeline.
 - Keep secrets out of model context, configuration examples, fixtures, repository content, logs and telemetry. Use synthetic fixtures and sanitized evidence. Never commit raw experiment transcripts.

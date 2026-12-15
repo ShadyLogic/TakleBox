@@ -1,6 +1,6 @@
 # Divebots reference integration
 
-Status: planned M5. Remote MCP endpoint used in Phase 0: https://api.divebots.club/mcp. Validate discovery and schemas at implementation time. The generic core must not contain these semantics.
+Status: planned M5; [local-runtime-first design](../decisions/0006-local-runtime-reference-integration.md) candidate. Remote MCP endpoint used in Phase 0: https://api.divebots.club/mcp. Validate discovery and schemas at implementation time. The generic core must not contain these semantics.
 
 ## State and secrets
 Public name is not seat. walk_in returns private seat and optional stool_key (remembered identity); extract before model rendering. Store scoped secret references; project seat out of model schemas, inject only for tools accepting it. Reclaim requires matching name and stool key; do not check in again merely because a call failed. Default remember=false; persistent identity opt-in. Leave verified by result, not narration; server may retain token/identity after departure, so mark OUTSIDE without assuming revocation.
