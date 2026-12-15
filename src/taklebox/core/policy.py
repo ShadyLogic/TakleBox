@@ -168,7 +168,8 @@ class PolicyGrant:
             "allow_without_approval": self.allow_without_approval,
         }
         if self.managed_fields:
-            data["managed_fields"] = sorted(self.managed_fields)
+            fields: list[JsonValue] = [name for name in sorted(self.managed_fields)]
+            data["managed_fields"] = fields
         return data
 
 
