@@ -230,6 +230,83 @@ class SQLiteStateStore:
         except Exception:
             raise StateError("state store operation failed") from None
 
+    def _validate_backup_records(self, max_rows: int) -> None:
+        """Validate a private staged v3 copy, never recover or dispatch."""
+        with self._transaction():
+            for table in (
+                "state_snapshots",
+                "action_records",
+                "reconciliation_records",
+                "ledger_runs",
+                "ledger_events",
+            ):
+                # Only fixed internal identifiers; no caller-supplied SQL.
+                count = self._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                if count > max_rows:
+                    raise StateError("backup record count exceeds limit")
+            if self._db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise StateError("backup integrity check failed")
+            current: dict[StateScope, StateSnapshot] = {}
+            for key, version, payload in self._db.execute(
+                "SELECT scope, version, payload FROM state_snapshots ORDER BY scope"
+            ):
+                snapshot = decode_snapshot(payload)
+                if scope_key(snapshot.scope) != key or snapshot.version != version:
+                    raise StateError("backup snapshot mismatch")
+                current[snapshot.scope] = snapshot
+            baselines: dict[tuple[StateScope, int], StateSnapshot] = {}
+            runs: list[tuple[StateScope, str]] = []
+            for key, run_id, version, payload in self._db.execute(
+                "SELECT scope, run_id, baseline_version, baseline FROM ledger_runs "
+                "ORDER BY run_id"
+            ):
+                baseline = decode_snapshot(payload)
+                if scope_key(baseline.scope) != key or baseline.version != version:
+                    raise StateError("backup baseline mismatch")
+                identity = (baseline.scope, version)
+                if baselines.setdefault(identity, baseline) != baseline:
+                    raise StateError("conflicting backup baselines")
+                runs.append((baseline.scope, run_id))
+            rebuilt: dict[StateScope, StateSnapshot] = {}
+            blocked: set[StateScope] = set()
+
+            def check_baseline(snapshot: StateSnapshot) -> None:
+                identity = (snapshot.scope, snapshot.version)
+                baseline = baselines.pop(identity, None)
+                if baseline is not None and baseline != snapshot:
+                    raise StateError("backup historical baseline mismatch")
+
+            for run_id, action_id, payload in self._db.execute(
+                "SELECT run_id, action_id, delta FROM action_records ORDER BY sequence"
+            ):
+                intent, _, terminal = self._stored_intent(ActionKey(run_id, action_id))
+                scope = intent.scope
+                if scope in blocked or scope not in current:
+                    raise StateError("backup action after unresolved intent")
+                snapshot = rebuilt.get(scope, StateSnapshot(scope))
+                check_baseline(snapshot)
+                if snapshot.version != intent.expected_version:
+                    raise StateError("backup action version mismatch")
+                review = self._read_reconciliation(intent, terminal)
+                if terminal is None:
+                    blocked.add(scope)
+                else:
+                    snapshot = apply_terminal(snapshot, intent, terminal, decode_delta(payload))
+                    if review is not None:
+                        snapshot = apply_reconciliation(snapshot, intent, terminal, review)
+                    elif terminal.outcome.status == ExecutionStatus.UNKNOWN:
+                        blocked.add(scope)
+                rebuilt[scope] = snapshot
+                check_baseline(snapshot)
+            for scope, _ in runs:
+                check_baseline(rebuilt.get(scope, StateSnapshot(scope)))
+            if rebuilt != current or baselines:
+                raise StateError("backup reconstructed state mismatch")
+        # Each export validates cross-links, lifecycle and action evidence in a
+        # separate bounded transaction. The staged copy has a single owner.
+        for scope, run_id in runs:
+            self.export_ledger_run(scope, run_id)
+
     def close(self) -> None:
         self._db.close()
 

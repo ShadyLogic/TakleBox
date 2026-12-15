@@ -51,3 +51,5 @@ Version schemas and migration steps. Unknown required fields or versions fail cl
 [ADR 0005](../decisions/0005-ledger-context-replay.md) proposes versioned ledger-aware storage operations, bounded scoped queries, trusted provider accounting/window seam, deterministic context assembly and offline typed replay/reporting. Keep existing single executor and M3 contracts; exact API names and types will be reviewed in implementation increments. No live or new configuration authorization; M4 acceptance NOT RUN.
 
 M4.4a verified bounded exact-scope export. M4.4b candidate adds taklebox.replay.replay_export(encoded): historical typed evidence, reconstructed snapshot and versioned bounded deterministic JSON report. No execution or storage ports. See [verification](../verification/m4-replay.md).
+
+M4.5a candidate adds trusted local taklebox.backup.backup_database(source, destination) and restore_database(source, destination, manifest), for quiesced v3 databases only. Canonical bounded manifest and fresh publication; no recovery or credential resolution. See [backup verification](../verification/m4-backup.md).
