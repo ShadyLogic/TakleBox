@@ -33,7 +33,7 @@ from taklebox.core.state import (
     apply_terminal,
 )
 
-SQLITE_SCHEMA_VERSION = 2
+SQLITE_SCHEMA_VERSION = 3
 
 _SCHEMA_V1 = {
     "state_snapshots": """
@@ -76,7 +76,7 @@ _SCHEMA_V1 = {
 }
 
 
-_SCHEMA = {
+_SCHEMA_V2 = {
     **{name: sql for name, sql in _SCHEMA_V1.items() if name != "one_unresolved_per_scope"},
     "one_pending_per_scope": """
         CREATE UNIQUE INDEX one_pending_per_scope ON action_records(scope)
@@ -96,6 +96,33 @@ _SCHEMA = {
 }
 
 
+# Additive schema only. The ledger-aware transactional operations arrive in
+# subsequent increments; legacy action rows are never synthesized into events.
+_SCHEMA_V3_ADDITIONS = {
+    "ledger_runs": """
+        CREATE TABLE ledger_runs (
+            scope TEXT NOT NULL,
+            run_id TEXT NOT NULL UNIQUE,
+            baseline_version INTEGER NOT NULL CHECK(baseline_version >= 0),
+            baseline TEXT NOT NULL CHECK(length(baseline) <= 1048576),
+            PRIMARY KEY(scope, run_id)
+        ) STRICT
+    """,
+    "ledger_events": """
+        CREATE TABLE ledger_events (
+            scope TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 16384),
+            payload TEXT NOT NULL CHECK(length(payload) <= 65536),
+            PRIMARY KEY(scope, run_id, sequence),
+            FOREIGN KEY(scope, run_id) REFERENCES ledger_runs(scope, run_id)
+        ) STRICT
+    """,
+}
+
+_SCHEMA = {**_SCHEMA_V2, **_SCHEMA_V3_ADDITIONS}
+
+
 class SQLiteStateStore:
     """File-backed state/intent port, not a credential vault or tamper-proof ledger."""
 
@@ -110,6 +137,8 @@ class SQLiteStateStore:
             if existing:
                 if version == (1,):
                     self._validate_schema(1)
+                elif version == (2,):
+                    self._validate_schema(2)
                 else:
                     self._validate_schema()
             self._db.execute("PRAGMA foreign_keys = ON")
@@ -124,15 +153,24 @@ class SQLiteStateStore:
                 with self._transaction():
                     for statement in _SCHEMA.values():
                         self._db.execute(statement)
-                    self._db.execute("PRAGMA user_version = 2")
-            elif version == (1,):
-                with self._transaction():
-                    self._validate_schema(1)
+                    self._db.execute("PRAGMA user_version = 3")
+                    self._validate_schema()
                     self._validate_integrity()
-                    self._db.execute("DROP INDEX one_unresolved_per_scope")
-                    self._db.execute(_SCHEMA["one_pending_per_scope"])
-                    self._db.execute(_SCHEMA["reconciliation_records"])
-                    self._db.execute("PRAGMA user_version = 2")
+            elif version in ((1,), (2,)):
+                # Both legacy migrations are one transaction, including validation.
+                with self._transaction():
+                    if version == (1,):
+                        self._validate_schema(1)
+                        self._validate_integrity()
+                        self._db.execute("DROP INDEX one_unresolved_per_scope")
+                        self._db.execute(_SCHEMA_V2["one_pending_per_scope"])
+                        self._db.execute(_SCHEMA_V2["reconciliation_records"])
+                        self._db.execute("PRAGMA user_version = 2")
+                    self._validate_schema(2)
+                    self._validate_integrity()
+                    for statement in _SCHEMA_V3_ADDITIONS.values():
+                        self._db.execute(statement)
+                    self._db.execute("PRAGMA user_version = 3")
                     self._validate_schema()
                     self._validate_integrity()
             self._validate_schema()
@@ -154,7 +192,9 @@ class SQLiteStateStore:
             "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
         ).fetchall()
         actual = {name: " ".join(sql.split()) for name, sql in rows}
-        schema = _SCHEMA_V1 if version == 1 else _SCHEMA
+        schema = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA}.get(version)
+        if schema is None:
+            raise StateError("unsupported state store schema version")
         expected = {name: " ".join(sql.split()) for name, sql in schema.items()}
         if actual != expected:
             raise StateError("unexpected state store schema")
