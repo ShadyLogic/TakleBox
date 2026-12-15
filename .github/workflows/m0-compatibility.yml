@@ -83,7 +83,11 @@ jobs:
         run: .venv/bin/ruff check src tests
       - name: Format check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: .venv/bin/ruff format --check src tests
+        run: |
+          if ! .venv/bin/ruff format --check src tests; then
+            .venv/bin/ruff format --diff src tests || true
+            exit 1
+          fi
       - name: Type check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: .venv/bin/mypy src tests

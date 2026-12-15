@@ -3,6 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -22,14 +23,19 @@ from taklebox._state_codec import (
 )
 from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionStatus
 from taklebox.core.ledger import (
+    MAX_EVENT_BYTES,
     MAX_EVENT_COUNT,
     MAX_EXPORT_BYTES,
     MAX_QUERY_PAGE,
+    ActionBinding,
     EventKind,
+    EventReason,
     LedgerEvent,
+    OutcomeEvidence,
     check_identity,
 )
 from taklebox.core.ledger_lifecycle import validate_lifecycle
+from taklebox.core.policy import EffectiveAction
 from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
@@ -44,6 +50,9 @@ from taklebox.core.state import (
 )
 
 SQLITE_SCHEMA_VERSION = 3
+
+# Invocation, classification, commit, stop and later reconciliation.
+_TERMINAL_RESERVE = 5
 
 _SCHEMA_V1 = {
     "state_snapshots": """
@@ -410,33 +419,93 @@ class SQLiteStateStore:
                 raise StateError("ledger cursor outside history")
             return history[after : after + limit]
 
+    def _is_ledger_run(self, run_id: str) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM ledger_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return row is not None
+
     def begin(self, intent: DispatchIntent) -> None:
         with self._transaction():
-            existing = self._db.execute(
-                "SELECT 1 FROM ledger_runs WHERE run_id = ?",
-                (intent.key.run_id,),
-            ).fetchone()
-            if existing is not None:
+            if self._is_ledger_run(intent.key.run_id):
                 raise StateError("ledger run requires atomic intent operation")
-            encoded = encode_intent(intent)
-            if decode_intent(encoded) != intent:
-                raise StateError("invalid intent encoding")
-            snapshot = self._load(intent.scope)
-            if snapshot.version != intent.expected_version:
-                raise StateError("stale dispatch intent")
-            key = scope_key(intent.scope)
-            if self._unresolved(intent.scope):
-                raise StateError("unresolved dispatch intent")
-            self._db.execute(
-                "INSERT INTO state_snapshots(scope, version, payload) VALUES(?, ?, ?) "
-                "ON CONFLICT(scope) DO NOTHING",
-                (key, snapshot.version, encode_snapshot(snapshot)),
+            self._begin(intent)
+
+    def _begin(self, intent: DispatchIntent) -> None:
+        encoded = encode_intent(intent)
+        if decode_intent(encoded) != intent:
+            raise StateError("invalid intent encoding")
+        snapshot = self._load(intent.scope)
+        if snapshot.version != intent.expected_version:
+            raise StateError("stale dispatch intent")
+        key = scope_key(intent.scope)
+        if self._unresolved(intent.scope):
+            raise StateError("unresolved dispatch intent")
+        self._db.execute(
+            "INSERT INTO state_snapshots(scope, version, payload) VALUES(?, ?, ?) "
+            "ON CONFLICT(scope) DO NOTHING",
+            (key, snapshot.version, encode_snapshot(snapshot)),
+        )
+        self._db.execute(
+            "INSERT INTO action_records(scope, run_id, action_id, call_id, intent, status) "
+            "VALUES(?, ?, ?, ?, ?, 'PENDING')",
+            (key, intent.key.run_id, intent.key.action_id, intent.call_id, encoded),
+        )
+
+    def begin_ledger(
+        self,
+        intent: DispatchIntent,
+        action: EffectiveAction,
+        event: LedgerEvent,
+    ) -> None:
+        """Persist the exact dispatch intent and reserve terminal evidence capacity."""
+        with self._transaction():
+            scope = intent.scope
+            run_id = intent.key.run_id
+            baseline, history, size = self._ledger_history(scope, run_id)
+            binding = ActionBinding.from_action(action)
+            snapshot = self._load(scope)
+            if (
+                event.kind != EventKind.DISPATCH_INTENT
+                or event.binding != binding
+                or event.observed_at != intent.created_at
+                or intent.key != ActionKey(binding.run_id, binding.action_id)
+                or intent.scope != binding.scope
+                or intent.action_scope != action.scope
+                or intent.ref != action.ref
+                or intent.call_id != action.call_id
+                or intent.action_digest != binding.action_digest
+                or intent.effect != action.effect
+                or intent.expected_version != binding.state_version
+                or snapshot.version != intent.expected_version
+                or not snapshot.contains_references(action.secret_references)
+            ):
+                raise StateError("ledger intent binding mismatch")
+            progress = validate_lifecycle(
+                history,
+                scope=scope,
+                run_id=run_id,
+                baseline_version=baseline.version,
             )
-            self._db.execute(
-                "INSERT INTO action_records(scope, run_id, action_id, call_id, intent, status) "
-                "VALUES(?, ?, ?, ?, ?, 'PENDING')",
-                (key, intent.key.run_id, intent.key.action_id, intent.call_id, encoded),
-            )
+            if progress.state_version != snapshot.version:
+                raise StateError("ledger state no longer current")
+            previous = history[-1]
+            if previous.kind == EventKind.APPROVAL_CONSUMED:
+                if intent.approver_id != previous.reviewer_id:
+                    raise StateError("ledger approval mismatch")
+            elif (
+                previous.kind != EventKind.POLICY_ALLOWED
+                or intent.approver_id is not None
+                or action.secret_references
+            ):
+                raise StateError("ledger approval mismatch")
+            reserved_count = len(history) + 1 + _TERMINAL_RESERVE
+            reserved_bytes = size + len(encode_event(event)) + _TERMINAL_RESERVE * MAX_EVENT_BYTES
+            if reserved_count > MAX_EVENT_COUNT or reserved_bytes > MAX_EXPORT_BYTES:
+                raise StateError("ledger terminal capacity unavailable")
+            self._begin(intent)
+            self._append_ledger(scope, run_id, (event,))
 
     def _stored_intent(self, key: ActionKey) -> tuple[DispatchIntent, str, TerminalRecord | None]:
         row = self._db.execute(
@@ -472,41 +541,138 @@ class SQLiteStateStore:
         self, intent: DispatchIntent, terminal: TerminalRecord, delta: StateDelta
     ) -> StateSnapshot:
         with self._transaction():
-            stored, status, _ = self._stored_intent(intent.key)
-            if stored != intent or status != "PENDING":
-                raise StateError("intent not current or already terminal")
-            snapshot = self._load(intent.scope)
-            updated = apply_terminal(snapshot, intent, terminal, delta)
-            state_payload = encode_snapshot(updated)
-            terminal_payload = encode_terminal(terminal)
-            delta_payload = encode_delta(delta)
+            if self._is_ledger_run(intent.key.run_id):
+                raise StateError("ledger run requires atomic terminal operation")
+            return self._commit(intent, terminal, delta)
+
+    def _commit(
+        self, intent: DispatchIntent, terminal: TerminalRecord, delta: StateDelta
+    ) -> StateSnapshot:
+        stored, status, _ = self._stored_intent(intent.key)
+        if stored != intent or status != "PENDING":
+            raise StateError("intent not current or already terminal")
+        snapshot = self._load(intent.scope)
+        updated = apply_terminal(snapshot, intent, terminal, delta)
+        state_payload = encode_snapshot(updated)
+        terminal_payload = encode_terminal(terminal)
+        delta_payload = encode_delta(delta)
+        if (
+            decode_snapshot(state_payload) != updated
+            or decode_terminal(terminal_payload) != terminal
+            or decode_delta(delta_payload) != delta
+        ):
+            raise StateError("invalid terminal encoding")
+        result = self._db.execute(
+            "UPDATE action_records SET status = ?, terminal = ?, delta = ?, state_version = ? "
+            "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
+            (
+                terminal.outcome.status.value,
+                terminal_payload,
+                delta_payload,
+                updated.version,
+                intent.key.run_id,
+                intent.key.action_id,
+            ),
+        )
+        if result.rowcount != 1:
+            raise StateError("terminal record conflict")
+        result = self._db.execute(
+            "UPDATE state_snapshots SET version = ?, payload = ? WHERE scope = ? AND version = ?",
+            (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
+        )
+        if result.rowcount != 1:
+            raise StateError("state version conflict")
+        return updated
+
+    def commit_ledger(
+        self,
+        intent: DispatchIntent,
+        terminal: TerminalRecord,
+        delta: StateDelta,
+        *,
+        invoked_at: datetime | None = None,
+    ) -> StateSnapshot:
+        """Commit classified outcome, evidence and verified delta in one transaction."""
+        with self._transaction():
+            scope = intent.scope
+            run_id = intent.key.run_id
+            _, history, _ = self._ledger_history(scope, run_id)
+            source = history[-1]
+            binding = source.binding
             if (
-                decode_snapshot(state_payload) != updated
-                or decode_terminal(terminal_payload) != terminal
-                or decode_delta(delta_payload) != delta
+                source.kind != EventKind.DISPATCH_INTENT
+                or binding is None
+                or binding.action_id != intent.key.action_id
+                or binding.action_digest != intent.action_digest
+                or binding.ref != intent.ref
+                or binding.actor_id != intent.action_scope.actor_id
+                or binding.snapshot_digest != intent.action_scope.snapshot_digest
+                or binding.config_version != intent.action_scope.config_version
+                or binding.policy_version != intent.action_scope.policy_version
+                or binding.integration_version != intent.action_scope.integration_version
+                or binding.state_version != intent.expected_version
+                or binding.effect != intent.effect
+                or source.observed_at != intent.created_at
             ):
-                raise StateError("invalid terminal encoding")
-            result = self._db.execute(
-                "UPDATE action_records SET status = ?, terminal = ?, delta = ?, state_version = ? "
-                "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
-                (
-                    terminal.outcome.status.value,
-                    terminal_payload,
-                    delta_payload,
-                    updated.version,
-                    intent.key.run_id,
-                    intent.key.action_id,
-                ),
+                raise StateError("ledger terminal intent mismatch")
+            outcome = terminal.outcome
+            evidence = OutcomeEvidence(
+                outcome.status,
+                outcome.evidence,
+                outcome.state_changed,
+                outcome.cause,
             )
-            if result.rowcount != 1:
-                raise StateError("terminal record conflict")
-            result = self._db.execute(
-                "UPDATE state_snapshots SET version = ?, payload = ? "
-                "WHERE scope = ? AND version = ?",
-                (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
+            events: list[LedgerEvent] = []
+            sequence = source.sequence + 1
+            if invoked_at is not None:
+                if not intent.created_at <= invoked_at <= terminal.observed_at:
+                    raise StateError("invalid invocation observation")
+                events.append(
+                    replace(
+                        source,
+                        sequence=sequence,
+                        kind=EventKind.INVOCATION_OBSERVED,
+                        observed_at=invoked_at,
+                    )
+                )
+                sequence += 1
+            classified = replace(
+                source,
+                sequence=sequence,
+                kind=EventKind.RESULT_CLASSIFIED,
+                observed_at=terminal.observed_at,
+                outcome=evidence,
             )
-            if result.rowcount != 1:
-                raise StateError("state version conflict")
+            events.append(classified)
+            events.append(
+                replace(
+                    classified,
+                    sequence=sequence + 1,
+                    kind=EventKind.COMMITTED,
+                    source_sequence=sequence,
+                )
+            )
+            if outcome.status != ExecutionStatus.SUCCESS:
+                reason = {
+                    ExecutionStatus.UNKNOWN: EventReason.UNCERTAIN,
+                    ExecutionStatus.DENIED: EventReason.POLICY,
+                    ExecutionStatus.INVALID: EventReason.INVALID,
+                    ExecutionStatus.REJECTED: EventReason.REJECTED,
+                    ExecutionStatus.TIMEOUT: EventReason.TIMEOUT,
+                    ExecutionStatus.UNAVAILABLE: EventReason.UNAVAILABLE,
+                }[outcome.status]
+                events.append(
+                    LedgerEvent(
+                        scope,
+                        run_id,
+                        sequence + 2,
+                        terminal.observed_at,
+                        EventKind.RUN_STOPPED,
+                        reason=reason,
+                    )
+                )
+            updated = self._commit(intent, terminal, delta)
+            self._append_ledger(scope, run_id, tuple(events))
             return updated
 
     def _read_reconciliation(
@@ -564,6 +730,8 @@ class SQLiteStateStore:
         """Atomically append reviewed evidence and update state, preserving UNKNOWN."""
         with self._transaction():
             intent, status, terminal = self._stored_intent(record.terminal.key)
+            if self._is_ledger_run(intent.key.run_id):
+                raise StateError("ledger run requires atomic reconciliation")
             if status != ExecutionStatus.UNKNOWN.value or terminal is None:
                 raise StateError("reconciliation requires historical UNKNOWN")
             if self._unresolved(intent.scope) != (intent,):
@@ -610,6 +778,8 @@ class SQLiteStateStore:
                     if terminal is None:
                         raise StateError("missing unknown terminal")
                 elif status == "PENDING":
+                    if self._is_ledger_run(intent.key.run_id):
+                        raise StateError("ledger run requires atomic recovery")
                     outcome = ExecutionOutcome(
                         intent.context, ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None
                     )
