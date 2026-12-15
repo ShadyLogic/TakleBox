@@ -17,9 +17,9 @@ from taklebox.core.contracts import (
     OperationContext,
     ProviderCapabilities,
     RawToolResult,
+    TokenUsage,
     ToolDescriptor,
     ToolProposal,
-    TokenUsage,
     ToolRef,
 )
 from taklebox.core.engine import (
