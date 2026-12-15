@@ -257,8 +257,7 @@ class SQLiteStateStore:
             baselines: dict[tuple[StateScope, int], StateSnapshot] = {}
             runs: list[tuple[StateScope, str]] = []
             for key, run_id, version, payload in self._db.execute(
-                "SELECT scope, run_id, baseline_version, baseline FROM ledger_runs "
-                "ORDER BY run_id"
+                "SELECT scope, run_id, baseline_version, baseline FROM ledger_runs ORDER BY run_id"
             ):
                 baseline = decode_snapshot(payload)
                 if scope_key(baseline.scope) != key or baseline.version != version:
