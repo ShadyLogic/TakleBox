@@ -661,6 +661,11 @@ class DurableControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.report.dispatched, 0)
         self.assertEqual(self.provider.requests, [])
         self.assertEqual(self.transport.calls, [REF])
+        recovered = reopened.read_terminal(intent.key)
+        assert recovered is not None
+        self.assertEqual(recovered.outcome.status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(recovered.outcome.evidence, EvidenceLevel.NONE)
+        self.assertEqual(reopened.unresolved(self.scope), (intent,))
 
     async def test_policy_change_after_begin_records_no_send(self) -> None:
         case = self
