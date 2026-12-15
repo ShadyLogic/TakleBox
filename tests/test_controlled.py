@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from taklebox.core.application import ApplicationContract, ApplicationObservation
 from taklebox.core.approval import OperatorDecision
+from taklebox.core.capture import CapturePlan
 from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
     Effect,
@@ -20,6 +22,7 @@ from taklebox.core.contracts import (
     InferenceRequest,
     InferenceResult,
     JsonObject,
+    JsonValue,
     OperationContext,
     ProviderCapabilities,
     RawToolResult,
@@ -50,6 +53,7 @@ from taklebox.core.registry import ToolRegistry
 from taklebox.core.secret_store import SecretValue
 from taklebox.core.state import (
     DispatchIntent,
+    Fact,
     StateDelta,
     StateError,
     StateScope,
@@ -871,3 +875,244 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
         assert terminal is not None
         self.assertEqual(terminal.outcome.status, ExecutionStatus.DENIED)
         self.assertEqual(self.state.unresolved(self.scope), ())
+
+
+_CAPTURE_REGISTRY = ToolRegistry.build(
+    (ToolDescriptor(REF, SCHEMA), ToolDescriptor(_MANAGED_REF, _MANAGED_SCHEMA))
+)
+_CAPTURE_RESULT = JsonObject(
+    '{"type":"object","properties":{"ready":{"type":"boolean"},"label":{"type":"string"}},'
+    '"required":["ready","label"]}'
+)
+
+
+class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "capture.sqlite3"
+        self.scope = StateScope("agent", "alpha", "synthetic")
+        self.secret_scope = SecretScope("agent", _MANAGED_REF, "synthetic", "token")
+        self.value = SecretValue(f"synthetic-{uuid4().hex}")
+        self.secrets = InMemorySecretStore()
+        self.mode = "success"
+        self.reviews: list[EffectiveAction] = []
+        self.capture_intents: list[DispatchIntent] = []
+        self.fail_commit = False
+        self.integration_version = SCOPE.integration_version
+        managed = PolicyGrant(
+            _MANAGED_REF, "synthetic", ActionEffect.READ_ONLY, managed_fields=("token",)
+        )
+        self.grants: tuple[PolicyGrant, ...] = (
+            PolicyGrant(REF, "synthetic", ActionEffect.MUTATION),
+            managed,
+        )
+        case = self
+
+        class ObservedState(SQLiteStateStore):
+            def commit(
+                self, intent: DispatchIntent, terminal: TerminalRecord, delta: StateDelta
+            ) -> StateSnapshot:
+                if case.fail_commit and not delta.empty:
+                    raise StateError("synthetic capture commit failure")
+                return super().commit(intent, terminal, delta)
+
+        self.state = ObservedState(self.path)
+        self.addCleanup(self.state.close)
+
+        class CaptureTransport(Transport):
+            async def call(
+                self, tool: ToolRef, arguments: JsonObject, context: OperationContext
+            ) -> RawToolResult:
+                self.calls.append(tool)
+                self.arguments.append(arguments)
+                if tool == REF:
+                    (intent,) = case.state.unresolved(case.scope)
+                    case.capture_intents.append(intent)
+                    data: dict[str, JsonValue] = {
+                        "ready": True,
+                        "token": case.value.value,
+                        "accepted": True,
+                        "label": "fixture",
+                    }
+                    if case.mode == "reject":
+                        data["accepted"] = False
+                        data["ready"] = False
+                    elif case.mode == "ambiguous":
+                        del data["accepted"]
+                    elif case.mode == "echo":
+                        data["label"] = case.value.value
+                    elif case.mode == "contradictory":
+                        data["ready"] = False
+                    return RawToolResult(context, False, structured=JsonObject.from_mapping(data))
+                case.assertEqual(tool, _MANAGED_REF)
+                case.assertEqual(arguments.to_mapping()["token"], case.value.value)
+                return RawToolResult(context, False, structured=arguments)
+
+        self.transport = CaptureTransport()
+        self.target = FixtureTarget("alpha", "synthetic", self.transport)
+        self.plan = CapturePlan(REF, "token", self.secret_scope, _CAPTURE_RESULT)
+        aliases = {entry.descriptor.ref: entry.alias for entry in _CAPTURE_REGISTRY.entries}
+        capture = ToolProposal("capture", aliases[REF], proposal().arguments)
+        use = ToolProposal("use", aliases[_MANAGED_REF], proposal().arguments)
+
+        class CaptureProvider(Provider):
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                if self.requests:
+                    if len(self.requests) == 1:
+                        snapshot = case.state.load(case.scope)
+                        reference = case.secrets.current(case.secret_scope)
+                        case.assertTrue(snapshot.contains_references((reference,)))
+                        case.assertEqual(snapshot.version, 1)
+                        terminal = case.state.read_terminal(case.capture_intents[0].key)
+                        assert terminal is not None
+                        case.assertEqual(terminal.outcome.evidence, EvidenceLevel.APPLICATION)
+                        case.assertEqual(case.state.unresolved(case.scope), ())
+                        case.assertIn(_MANAGED_REF, {tool.ref for tool in request.tools})
+                    await asyncio.sleep(0.02)
+                return await super().generate(request)
+
+        self.provider = CaptureProvider((capture, use))
+
+    def classify(self, action: EffectiveAction, raw: RawToolResult) -> ApplicationObservation:
+        self.assertEqual(action.ref, REF)
+        assert raw.structured is not None
+        data = raw.structured.to_mapping()
+        accepted = data.get("accepted")
+        ready = data.get("ready")
+        if accepted is True and ready is True:
+            outcome = ExecutionOutcome(
+                raw.context, ExecutionStatus.SUCCESS, EvidenceLevel.APPLICATION, True
+            )
+            return ApplicationObservation(outcome, (Fact("ready", True),))
+        if accepted is False and ready is False:
+            outcome = ExecutionOutcome(
+                raw.context, ExecutionStatus.REJECTED, EvidenceLevel.APPLICATION, False
+            )
+            return ApplicationObservation(outcome)
+        raise ValueError("unrecognized application response")
+
+    async def approve(self, action: EffectiveAction) -> OperatorDecision:
+        self.reviews.append(action)
+        return OperatorDecision.APPROVE
+
+    def current(self) -> tuple[PolicySnapshot, ToolRegistry]:
+        scope = replace(
+            SCOPE,
+            snapshot_digest=registry_digest(_CAPTURE_REGISTRY),
+            state_version=str(self.state.load(self.scope).version),
+            integration_version=self.integration_version,
+        )
+        return PolicySnapshot(scope, self.grants), _CAPTURE_REGISTRY
+
+    async def execute(self) -> None:
+        contract = ApplicationContract(
+            self.scope, REF, SCOPE.integration_version, self.classify, self.plan
+        )
+        self.report = await run_controlled(
+            self.provider,
+            self.target,
+            self.current,
+            "capture then use",
+            context(),
+            BudgetLimits(min_dispatch_interval=0.001),
+            input_bound=fixture_input_bound,
+            approve=self.approve,
+            state_store=self.state,
+            secret_store=self.secrets,
+            application_contracts=(contract,),
+        )
+
+    async def test_capture_then_use_commits_before_projection_and_publication(self) -> None:
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        self.assertEqual(self.report.dispatched, 2)
+        self.assertEqual(self.transport.calls, [REF, _MANAGED_REF])
+        self.assertEqual(len(self.provider.requests), 3)
+        self.assertEqual({tool.ref for tool in self.provider.requests[0].tools}, {REF})
+        self.assertEqual(len(self.reviews), 2)
+        self.assertEqual(self.reviews[0].secret_references, ())
+        reference = self.secrets.current(self.secret_scope)
+        self.assertEqual(self.reviews[1].secret_references, (reference,))
+        self.assertEqual(self.report.outcomes[0].evidence, EvidenceLevel.APPLICATION)
+        self.assertEqual(self.report.outcomes[1].evidence, EvidenceLevel.PROTOCOL)
+        self.assertIn('"ready":true', self.provider.requests[1].messages[-1].text)
+        self.assertEqual(self.state.load(self.scope).facts[0].source, self.capture_intents[0].key)
+        for request in self.provider.requests:
+            for message in request.messages:
+                self.assertNotIn(self.value.value, message.text)
+                for proposed in message.proposals:
+                    self.assertNotIn(self.value.value, proposed.arguments.text)
+        self.assertNotIn(self.value.value, repr(self.report))
+        self.assertNotIn(self.value.value, repr(self.reviews))
+        self.assertNotIn(self.value.value.encode(), self.path.read_bytes())
+
+    async def assert_unknown_capture(self, mode: str) -> None:
+        self.mode = mode
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(self.report.outcomes[0].status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.state.load(self.scope).version, 0)
+        with self.assertRaises(CredentialError):
+            self.secrets.current(self.secret_scope)
+        (intent,) = self.state.unresolved(self.scope)
+        terminal = self.state.read_terminal(intent.key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+
+    async def test_ambiguous_capture_stops_unknown(self) -> None:
+        await self.assert_unknown_capture("ambiguous")
+
+    async def test_unsafe_capture_stops_unknown(self) -> None:
+        await self.assert_unknown_capture("echo")
+
+    async def test_contradictory_capture_stops_unknown(self) -> None:
+        await self.assert_unknown_capture("contradictory")
+
+    async def test_verified_rejection_never_captures_or_advances_state(self) -> None:
+        self.mode = "reject"
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.REJECTED)
+        self.assertEqual(self.report.outcomes[0].status, ExecutionStatus.REJECTED)
+        self.assertEqual(self.report.outcomes[0].evidence, EvidenceLevel.APPLICATION)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.state.load(self.scope).version, 0)
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        with self.assertRaises(CredentialError):
+            self.secrets.current(self.secret_scope)
+
+    async def test_failed_state_commit_leaves_orphan_without_publication(self) -> None:
+        self.fail_commit = True
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(len(self.provider.requests), 1)
+        reference = self.secrets.current(self.secret_scope)
+        self.assertFalse(self.state.load(self.scope).contains_references((reference,)))
+        self.assertEqual(self.state.unresolved(self.scope), tuple(self.capture_intents))
+        self.assertIsNone(self.state.read_terminal(self.capture_intents[0].key))
+        self.provider.requests.clear()
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual(self.transport.calls, [REF])
+
+    async def test_capture_target_without_grant_denied_before_send(self) -> None:
+        self.grants = self.grants[:1]
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.reviews, [])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(self.state.unresolved(self.scope), ())
+
+    async def test_stale_classifier_version_denied_before_review(self) -> None:
+        self.integration_version = "changed"
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.reviews, [])
+        self.assertEqual(self.transport.calls, [])

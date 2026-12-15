@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from taklebox.core.application import ApplicationContract
 from taklebox.core.approval import ApprovalBook, ApprovalCheck, ApprovalRecord, OperatorDecision
 from taklebox.core.budget import BudgetError, BudgetLimits, BudgetStop, BudgetUsage, RunBudget
 from taklebox.core.contracts import (
@@ -55,6 +56,7 @@ class StopReason(StrEnum):
     COMPLETE = "complete"
     LIMIT = "limit"
     DENIED = "denied"
+    REJECTED = "rejected"
     INVALID = "invalid"
     PROVIDER = "provider"
     TIMEOUT = "timeout"
@@ -283,10 +285,18 @@ async def run_controlled(
     approval_ttl: float = 30,
     state_store: StateStore | None = None,
     secret_store: SecretStore | None = None,
+    application_contracts: tuple[ApplicationContract, ...] = (),
 ) -> RunReport:
     """Compose policy, approval, budget, state and scoped synthetic credentials."""
-    if secret_store is not None and state_store is None:
+    if (secret_store is not None or application_contracts) and state_store is None:
         return RunReport(StopReason.DENIED, (), 0)
+    if (
+        not isinstance(application_contracts, tuple)
+        or any(not isinstance(item, ApplicationContract) for item in application_contracts)
+        or len({item.ref for item in application_contracts}) != len(application_contracts)
+    ):
+        return RunReport(StopReason.DENIED, (), 0)
+    contracts = {item.ref: item for item in application_contracts}
     loop = asyncio.get_running_loop()
     try:
         budget = RunBudget(context.deadline, limits, clock=loop.time)
@@ -334,14 +344,20 @@ async def run_controlled(
             raise StateError("stale or unresolved state")
         return snapshot
 
-    def persist(intent: DispatchIntent | None, outcome: ExecutionOutcome) -> bool:
+    def persist(
+        intent: DispatchIntent | None,
+        outcome: ExecutionOutcome,
+        delta: StateDelta | None = None,
+    ) -> bool:
+        if delta is None:
+            delta = StateDelta()
         if intent is None:
-            return True
+            return delta.empty
         if state_store is None:
             return False
         try:
             terminal = TerminalRecord(intent.key, outcome, datetime.now(UTC))
-            state_store.commit(intent, terminal, StateDelta())
+            state_store.commit(intent, terminal, delta)
             return True
         except Exception:
             # No retry: a failed commit may leave pending or already committed evidence.
@@ -365,6 +381,8 @@ async def run_controlled(
                         return report(StopReason.DENIED)
                     run_scope = scope
                     snapshot = checked_state(scope, policy.scope.state_version)
+                    if any(item.scope != scope for item in application_contracts):
+                        return report(StopReason.DENIED)
                 projected, bindings = _project_controlled(
                     policy, registry, target, snapshot, secret_store
                 )
@@ -421,6 +439,7 @@ async def run_controlled(
             seen.add(proposal.call_id)
             descriptor = registry.resolve(tool.alias)
             expected_references = bindings.get(tool.alias, ())
+            application = contracts.get(tool.ref)
             if not expected_references:
                 if not validate_arguments(proposal.arguments, descriptor.effective_schema):
                     return refusal(pending, ExecutionStatus.INVALID)
@@ -444,7 +463,9 @@ async def run_controlled(
                 if not validate_arguments(action.arguments, schema):
                     return refusal(pending, ExecutionStatus.INVALID)
                 verdict = policy.evaluate(action, registry, store=secret_store)
-            except (PolicyError, RegistryError):
+                if application is not None:
+                    application.check_capture(policy, registry, secret_store)
+            except ValueError:
                 return refusal(pending, ExecutionStatus.DENIED)
             if verdict.decision == Decision.DENY:
                 return refusal(pending, ExecutionStatus.DENIED)
@@ -512,6 +533,8 @@ async def run_controlled(
                     return refusal(call_context, ExecutionStatus.DENIED)
             evidence = EvidenceLevel.NONE
             sent = False
+            delta = StateDelta()
+            known_values: tuple[SecretValue, ...] = ()
             try:
                 async with asyncio.timeout_at(deadline):
                     if state_store is not None:
@@ -535,6 +558,13 @@ async def run_controlled(
                         action, descriptor.effective_schema, secret_store
                     )
                     try:
+                        if application is not None and application.capture is not None:
+                            resolved = wire_arguments.to_mapping()
+                            known_values = tuple(
+                                SecretValue(str(resolved[reference.scope.field_name]))
+                                for reference in action.secret_references
+                            )
+                            del resolved
                         if action.secret_references:
                             if state_store is None or intent is None or snapshot is None:
                                 raise StateError("managed dispatch intent required")
@@ -561,21 +591,41 @@ async def run_controlled(
                 if raw.context != call_context:
                     raise ValueError("invalid tool correlation")
                 evidence = EvidenceLevel.PROTOCOL
-                if raw.is_error:
-                    raise ValueError("unverified tool effect")
-                if secret_store is None:
-                    rendered = _render(raw, selections.get(action.ref, ()))
-                else:
-                    # Until typed classification/capture integration, publish no raw fields
-                    # from any call in a credential-enabled run, including unrelated tools.
+                if application is not None:
+                    if snapshot is None or intent is None:
+                        raise StateError("application intent required")
+                    outcome, delta, selected = application.observe(
+                        action, call_context, raw, snapshot, secret_store, known_values=known_values
+                    )
+                    evidence = outcome.evidence
                     rendered = JsonObject.from_mapping(
                         {
-                            "status": "SUCCESS",
-                            "evidence": "PROTOCOL",
-                            "state_changed": None,
-                            "data": {},
+                            "status": outcome.status.value,
+                            "evidence": outcome.evidence.value,
+                            "state_changed": outcome.state_changed,
+                            "data": selected.to_mapping(),
                         }
                     ).text
+                else:
+                    if raw.is_error:
+                        raise ValueError("unverified tool effect")
+                    outcome = ExecutionOutcome(
+                        call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+                    )
+                    if secret_store is None:
+                        rendered = _render(raw, selections.get(action.ref, ()))
+                    else:
+                        rendered = JsonObject.from_mapping(
+                            {
+                                "status": "SUCCESS",
+                                "evidence": "PROTOCOL",
+                                "state_changed": None,
+                                "data": {},
+                            }
+                        ).text
+                del raw
+                known_values = ()
+                _check_cancellation()
                 budget.finish_dispatch(_size(rendered))
             except asyncio.CancelledError:
                 outcome = ExecutionOutcome(
@@ -605,16 +655,17 @@ async def run_controlled(
                 if sent or not committed:
                     return report(StopReason.UNCERTAIN)
                 return report(StopReason.TIMEOUT if timed_out else StopReason.DENIED)
-            outcome = ExecutionOutcome(
-                call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
-            )
-            if not persist(intent, outcome):
+            if not persist(intent, outcome, delta):
                 charge_error()
                 outcomes.append(
                     ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None)
                 )
                 return report(StopReason.UNCERTAIN)
             outcomes.append(outcome)
+            _check_cancellation()
+            if outcome.status == ExecutionStatus.REJECTED:
+                charge_error()
+                return report(StopReason.REJECTED)
             budget.record_success()
             messages.append(assistant)
             messages.append(Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
