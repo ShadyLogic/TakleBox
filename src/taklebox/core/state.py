@@ -317,6 +317,69 @@ def apply_terminal(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ReconciliationRecord:
+    """Trusted reviewed application evidence; no transport or new credential authority."""
+
+    scope: StateScope
+    action_digest: str
+    expected_version: int
+    evidence_id: str
+    reviewer_id: str
+    reviewed_at: datetime
+    terminal: TerminalRecord
+    delta: StateDelta = field(default_factory=StateDelta)
+
+    def __post_init__(self) -> None:
+        _version(self.expected_version)
+        _utc(self.reviewed_at)
+        _identity(self.evidence_id)
+        _identity(self.reviewer_id)
+        if (
+            not isinstance(self.scope, StateScope)
+            or not isinstance(self.action_digest, str)
+            or len(self.action_digest) != 64
+            or any(char not in "0123456789abcdef" for char in self.action_digest)
+            or not isinstance(self.terminal, TerminalRecord)
+            or not isinstance(self.delta, StateDelta)
+            or self.delta.references
+        ):
+            raise StateError("invalid reconciliation record")
+        outcome = self.terminal.outcome
+        if (
+            outcome.evidence != EvidenceLevel.APPLICATION
+            or outcome.status not in (ExecutionStatus.SUCCESS, ExecutionStatus.REJECTED)
+            or type(outcome.state_changed) is not bool
+            or outcome.cause is not None
+            or self.reviewed_at < self.terminal.observed_at
+            or outcome.state_changed != (not self.delta.empty)
+            or (outcome.status == ExecutionStatus.REJECTED and not self.delta.empty)
+        ):
+            raise StateError("reconciliation requires conclusive reviewed evidence")
+
+
+def apply_reconciliation(
+    snapshot: StateSnapshot,
+    intent: DispatchIntent,
+    unknown: TerminalRecord,
+    record: ReconciliationRecord,
+) -> StateSnapshot:
+    """Verify linkage and version without overwriting the historical UNKNOWN outcome."""
+    if (
+        unknown.key != intent.key
+        or unknown.outcome.context != intent.context
+        or unknown.outcome.status != ExecutionStatus.UNKNOWN
+        or unknown.observed_at < intent.created_at
+        or record.scope != intent.scope
+        or record.action_digest != intent.action_digest
+        or record.expected_version != snapshot.version
+        or record.expected_version != intent.expected_version
+        or record.terminal.observed_at < unknown.observed_at
+    ):
+        raise StateError("stale or mismatched reconciliation evidence")
+    return apply_terminal(snapshot, intent, record.terminal, record.delta)
+
+
 class StateStore(Protocol):
     """Serial port; durable adapter must reject duplicates and unresolved scopes."""
 
@@ -332,4 +395,8 @@ class StateStore(Protocol):
 
     def recover(self, scope: StateScope, observed_at: datetime) -> tuple[DispatchIntent, ...]:
         """Mark abandoned pending intents UNKNOWN before a new serial run; retain blocks."""
+        ...
+
+    def reconcile(self, record: ReconciliationRecord) -> StateSnapshot:
+        """Commit reviewed evidence separately; never retry the original action."""
         ...

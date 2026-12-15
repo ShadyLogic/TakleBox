@@ -24,6 +24,7 @@ from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
 from taklebox.core.state import (
     DispatchIntent,
     Fact,
+    ReconciliationRecord,
     StateDelta,
     StateError,
     StateScope,
@@ -31,7 +32,7 @@ from taklebox.core.state import (
     StateStore,
     TerminalRecord,
 )
-from taklebox.sqlite_state import SQLiteStateStore
+from taklebox.sqlite_state import _SCHEMA_V1, SQLiteStateStore
 
 SCOPE = StateScope("agent", "alpha", "target")
 REF = ToolRef("alpha", "capture", "a" * 64)
@@ -186,7 +187,7 @@ class SQLiteStateTests(unittest.TestCase):
         self.assertEqual(self.store.unresolved(SCOPE), ())
         self.store.close()
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("PRAGMA user_version = 2")
+            db.execute("PRAGMA user_version = 3")
         with self.assertRaises(StateError):
             SQLiteStateStore(self.path)
         invalid = self.path.with_name("invalid.sqlite3")
@@ -312,3 +313,155 @@ os._exit(0)
                         self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
                         self.assertEqual(terminal.outcome.evidence, EvidenceLevel.NONE)
                     self.assertEqual(reopened.load(SCOPE), initial)
+
+    def _review(self, intent: DispatchIntent) -> ReconciliationRecord:
+        observed = NOW + timedelta(seconds=2)
+        outcome = ExecutionOutcome(
+            intent.context, ExecutionStatus.SUCCESS, EvidenceLevel.APPLICATION, True
+        )
+        return ReconciliationRecord(
+            intent.scope,
+            intent.action_digest,
+            intent.expected_version,
+            "recorded-observation",
+            "fixture-reviewer",
+            observed + timedelta(seconds=1),
+            TerminalRecord(intent.key, outcome, observed),
+            StateDelta((Fact("ready", True),)),
+        )
+
+    def _unknown(self, intent: DispatchIntent) -> TerminalRecord:
+        self.store.begin(intent)
+        self.store.recover(intent.scope, NOW + timedelta(seconds=1))
+        terminal = self.store.read_terminal(intent.key)
+        assert terminal is not None
+        return terminal
+
+    def test_reviewed_reconciliation_preserves_unknown_and_reopens_scope(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        unknown = self._unknown(intent)
+        record = self._review(intent)
+        updated = self.store.reconcile(record)
+        self.assertEqual(updated.version, 1)
+        self.assertEqual(updated.facts[0].fact, Fact("ready", True))
+        self.assertEqual(updated.facts[0].source, intent.key)
+        self.assertEqual(self.store.read_terminal(intent.key), unknown)
+        self.assertEqual(self.store.read_reconciliation(intent.key), record)
+        self.assertEqual(self.store.unresolved(SCOPE), ())
+        with self.assertRaises(StateError):
+            self.store.reconcile(record)
+        with self.assertRaises(StateError):
+            self.store.commit(intent, _success(intent), DELTA)
+        self.store.close()
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.recover(SCOPE, NOW + timedelta(seconds=4)), ())
+            self.assertEqual(reopened.read_terminal(intent.key), unknown)
+            self.assertEqual(reopened.read_reconciliation(intent.key), record)
+            with self.assertRaises(StateError):
+                reopened.begin(intent)
+            next_intent = _intent(updated, "next", "next")
+            reopened.begin(next_intent)
+            self.assertEqual(reopened.unresolved(SCOPE), (next_intent,))
+
+    def test_reconciliation_rejects_inconclusive_stale_and_secret_evidence(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self._unknown(intent)
+        record = self._review(intent)
+        bad_outcome = replace(
+            record.terminal.outcome, evidence=EvidenceLevel.PROTOCOL, state_changed=None
+        )
+        with self.assertRaises(StateError):
+            replace(record, terminal=replace(record.terminal, outcome=bad_outcome))
+        with self.assertRaises(StateError):
+            replace(record, reviewer_id="")
+        with self.assertRaises(StateError):
+            replace(record, delta=DELTA)
+        with self.assertRaises(StateError):
+            replace(record, delta=StateDelta())
+        for bad in (
+            replace(record, expected_version=1),
+            replace(record, action_digest="e" * 64),
+            replace(record, scope=replace(SCOPE, destination="other")),
+            replace(record, terminal=replace(record.terminal, observed_at=NOW)),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(StateError):
+                self.store.reconcile(bad)
+        self.assertEqual(self.store.load(SCOPE), initial)
+        self.assertEqual(self.store.unresolved(SCOPE), (intent,))
+        self.assertIsNone(self.store.read_reconciliation(intent.key))
+
+    def test_reconciliation_no_effect_and_evidence_replay(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        unknown = self._unknown(intent)
+        record = self._review(intent)
+        rejected = ExecutionOutcome(
+            intent.context, ExecutionStatus.REJECTED, EvidenceLevel.APPLICATION, False
+        )
+        record = replace(
+            record,
+            terminal=replace(record.terminal, outcome=rejected),
+            delta=StateDelta(),
+        )
+        self.assertEqual(self.store.reconcile(record), initial)
+        self.assertEqual(self.store.read_terminal(intent.key), unknown)
+        self.assertEqual(self.store.read_reconciliation(intent.key), record)
+        self.assertEqual(self.store.unresolved(SCOPE), ())
+        other = _intent(initial, "next", "next")
+        self._unknown(other)
+        with self.assertRaises(StateError):
+            self.store.reconcile(self._review(other))
+        self.assertEqual(self.store.unresolved(SCOPE), (other,))
+        self.assertIsNone(self.store.read_reconciliation(other.key))
+
+    def test_reconciliation_transaction_failure_keeps_block(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        unknown = self._unknown(intent)
+        record = self._review(intent)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER review_abort BEFORE UPDATE ON state_snapshots "
+                "BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.reconcile(record)
+        self.assertEqual(self.store.load(SCOPE), initial)
+        self.assertEqual(self.store.read_terminal(intent.key), unknown)
+        self.assertIsNone(self.store.read_reconciliation(intent.key))
+        self.assertEqual(self.store.unresolved(SCOPE), (intent,))
+
+    def test_corrupt_reconciliation_does_not_clear_block(self) -> None:
+        intent = _intent(self.store.load(SCOPE))
+        self._unknown(intent)
+        updated = self.store.reconcile(self._review(intent))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE reconciliation_records SET payload = '[]'")
+        with self.assertRaises(StateError):
+            self.store.unresolved(SCOPE)
+        with self.assertRaises(StateError):
+            self.store.begin(_intent(updated, "next", "next"))
+        with self.assertRaises(StateError):
+            self.store.recover(SCOPE, NOW + timedelta(seconds=4))
+
+    def test_schema_v1_migration_preserves_pending_evidence(self) -> None:
+        intent = _intent(self.store.load(SCOPE))
+        self.store.begin(intent)
+        self.store.close()
+        # Reconstruct the exact legacy schema with its original pending row.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TABLE reconciliation_records")
+            db.execute("DROP INDEX one_pending_per_scope")
+            db.execute(_SCHEMA_V1["one_unresolved_per_scope"])
+            db.execute("PRAGMA user_version = 1")
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+            self.assertIsNone(reopened.read_terminal(intent.key))
+            self.assertEqual(reopened.recover(SCOPE, NOW + timedelta(seconds=1)), (intent,))
+            self.assertEqual(reopened.reconcile(self._review(intent)).version, 1)
+            self.assertEqual(reopened.unresolved(SCOPE), ())
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
