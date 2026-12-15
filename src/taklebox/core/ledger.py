@@ -97,10 +97,14 @@ class EventReason(StrEnum):
 class ActionBinding:
     """Trusted validated action metadata, not arguments or a reusable approval."""
 
+    scope: StateScope = field(repr=False)
+    run_id: str = field(repr=False)
+    actor_id: str = field(repr=False)
     action_id: str
     ref: ToolRef = field(repr=False)
     action_digest: str = field(repr=False)
     snapshot_digest: str = field(repr=False)
+    policy_digest: str = field(repr=False)
     config_version: str = field(repr=False)
     policy_version: str = field(repr=False)
     integration_version: str = field(repr=False)
@@ -108,9 +112,19 @@ class ActionBinding:
     effect: ActionEffect
 
     def __post_init__(self) -> None:
-        if not isinstance(self.ref, ToolRef) or not isinstance(self.effect, ActionEffect):
+        if (
+            not isinstance(self.scope, StateScope)
+            or not isinstance(self.ref, ToolRef)
+            or not isinstance(self.effect, ActionEffect)
+            or self.ref.server_id != self.scope.server_id
+        ):
             raise LedgerError("invalid ledger action binding")
         for value in (
+            self.scope.agent_id,
+            self.scope.server_id,
+            self.scope.destination,
+            self.run_id,
+            self.actor_id,
             self.action_id,
             self.ref.server_id,
             self.ref.name,
@@ -119,7 +133,12 @@ class ActionBinding:
             self.integration_version,
         ):
             check_identity(value)
-        for digest in (self.ref.schema_digest, self.action_digest, self.snapshot_digest):
+        for digest in (
+            self.ref.schema_digest,
+            self.action_digest,
+            self.snapshot_digest,
+            self.policy_digest,
+        ):
             _digest(digest)
         _number(self.state_version, 0, MAX_STATE_VERSION)
 
@@ -131,10 +150,14 @@ class ActionBinding:
             if str(version) != action.scope.state_version:
                 raise LedgerError("invalid ledger state version")
             return cls(
+                StateScope(action.scope.agent_id, action.ref.server_id, action.destination),
+                action.scope.run_id,
+                action.scope.actor_id,
                 action.action_id,
                 action.ref,
                 action.digest(),
                 action.scope.snapshot_digest,
+                action.policy_digest,
                 action.scope.config_version,
                 action.scope.policy_version,
                 action.scope.integration_version,
@@ -165,9 +188,11 @@ class OutcomeEvidence:
         if self.status in (ExecutionStatus.DENIED, ExecutionStatus.INVALID):
             if self.evidence != EvidenceLevel.NONE or self.state_changed is not False:
                 raise LedgerError("invalid refusal evidence")
-        if self.status in (
-            ExecutionStatus.REJECTED, ExecutionStatus.TIMEOUT, ExecutionStatus.UNAVAILABLE
-        ) and self.state_changed is not False:
+        if (
+            self.status
+            in (ExecutionStatus.REJECTED, ExecutionStatus.TIMEOUT, ExecutionStatus.UNAVAILABLE)
+            and self.state_changed is not False
+        ):
             raise LedgerError("invalid failure evidence")
         if self.status == ExecutionStatus.REJECTED and self.evidence == EvidenceLevel.NONE:
             raise LedgerError("missing rejection evidence")
@@ -182,34 +207,66 @@ class OutcomeEvidence:
             raise LedgerError("invalid success evidence")
 
 
-_RUN_KINDS = frozenset({
-    EventKind.RUN_STARTED, EventKind.RUN_STOPPED, EventKind.PROVIDER_FAILED,
-    EventKind.BATCH_REFUSED,
-})
-_BINDING_KINDS = frozenset({
-    EventKind.VALIDATED, EventKind.POLICY_ALLOWED, EventKind.POLICY_DENIED,
-    EventKind.APPROVAL_REQUIRED, EventKind.APPROVAL_GRANTED, EventKind.APPROVAL_DENIED,
-    EventKind.APPROVAL_CONSUMED, EventKind.DISPATCH_INTENT, EventKind.INVOCATION_OBSERVED,
-    EventKind.RESULT_CLASSIFIED, EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN,
-    EventKind.RECONCILED,
-})
-_REASON_KINDS = frozenset({
-    EventKind.RUN_STOPPED, EventKind.PROVIDER_FAILED, EventKind.BATCH_REFUSED,
-    EventKind.REFUSED, EventKind.POLICY_DENIED, EventKind.APPROVAL_DENIED,
-    EventKind.RECOVERED_UNKNOWN,
-})
-_REVIEW_KINDS = frozenset({
-    EventKind.APPROVAL_GRANTED, EventKind.APPROVAL_DENIED, EventKind.APPROVAL_CONSUMED,
-    EventKind.RECONCILED,
-})
-_OUTCOME_KINDS = frozenset({
-    EventKind.RESULT_CLASSIFIED, EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN,
-    EventKind.RECONCILED,
-})
-_SOURCE_KINDS = frozenset({
-    EventKind.APPROVAL_CONSUMED, EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN,
-    EventKind.RECONCILED,
-})
+_RUN_KINDS = frozenset(
+    {
+        EventKind.RUN_STARTED,
+        EventKind.RUN_STOPPED,
+        EventKind.PROVIDER_FAILED,
+        EventKind.BATCH_REFUSED,
+    }
+)
+_BINDING_KINDS = frozenset(
+    {
+        EventKind.VALIDATED,
+        EventKind.POLICY_ALLOWED,
+        EventKind.POLICY_DENIED,
+        EventKind.APPROVAL_REQUIRED,
+        EventKind.APPROVAL_GRANTED,
+        EventKind.APPROVAL_DENIED,
+        EventKind.APPROVAL_CONSUMED,
+        EventKind.DISPATCH_INTENT,
+        EventKind.INVOCATION_OBSERVED,
+        EventKind.RESULT_CLASSIFIED,
+        EventKind.COMMITTED,
+        EventKind.RECOVERED_UNKNOWN,
+        EventKind.RECONCILED,
+    }
+)
+_REASON_KINDS = frozenset(
+    {
+        EventKind.RUN_STOPPED,
+        EventKind.PROVIDER_FAILED,
+        EventKind.BATCH_REFUSED,
+        EventKind.REFUSED,
+        EventKind.POLICY_DENIED,
+        EventKind.APPROVAL_DENIED,
+        EventKind.RECOVERED_UNKNOWN,
+    }
+)
+_REVIEW_KINDS = frozenset(
+    {
+        EventKind.APPROVAL_GRANTED,
+        EventKind.APPROVAL_DENIED,
+        EventKind.APPROVAL_CONSUMED,
+        EventKind.RECONCILED,
+    }
+)
+_OUTCOME_KINDS = frozenset(
+    {
+        EventKind.RESULT_CLASSIFIED,
+        EventKind.COMMITTED,
+        EventKind.RECOVERED_UNKNOWN,
+        EventKind.RECONCILED,
+    }
+)
+_SOURCE_KINDS = frozenset(
+    {
+        EventKind.APPROVAL_CONSUMED,
+        EventKind.COMMITTED,
+        EventKind.RECOVERED_UNKNOWN,
+        EventKind.RECONCILED,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +305,12 @@ class LedgerEvent:
         ):
             raise LedgerError("invalid ledger event")
         _number(self.sequence, 1, MAX_EVENT_COUNT)
-        for value in (self.scope.agent_id, self.scope.server_id, self.scope.destination, self.run_id):
+        for value in (
+            self.scope.agent_id,
+            self.scope.server_id,
+            self.scope.destination,
+            self.run_id,
+        ):
             check_identity(value)
         if self.correlation_id is not None:
             check_identity(self.correlation_id)
@@ -267,7 +329,8 @@ class LedgerEvent:
             raise LedgerError("missing ledger binding")
         if self.binding is not None and (
             not isinstance(self.binding, ActionBinding)
-            or self.binding.ref.server_id != self.scope.server_id
+            or self.binding.scope != self.scope
+            or self.binding.run_id != self.run_id
             or (self.kind not in _BINDING_KINDS and self.kind != EventKind.REFUSED)
         ):
             raise LedgerError("invalid ledger binding")
@@ -284,12 +347,14 @@ class LedgerEvent:
         if self.outcome is not None and not isinstance(self.outcome, OutcomeEvidence):
             raise LedgerError("invalid ledger outcome")
         if self.kind == EventKind.RECOVERED_UNKNOWN and (
-            self.outcome is None or self.outcome.status != ExecutionStatus.UNKNOWN
+            self.outcome is None
+            or self.outcome.status != ExecutionStatus.UNKNOWN
             or self.reason != EventReason.UNCERTAIN
         ):
             raise LedgerError("invalid recovery evidence")
         if self.kind == EventKind.RECONCILED and (
-            self.outcome is None or self.outcome.evidence != EvidenceLevel.APPLICATION
+            self.outcome is None
+            or self.outcome.evidence != EvidenceLevel.APPLICATION
             or self.outcome.status not in (ExecutionStatus.SUCCESS, ExecutionStatus.REJECTED)
         ):
             raise LedgerError("invalid reconciliation evidence")

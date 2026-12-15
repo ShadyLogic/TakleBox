@@ -50,9 +50,20 @@ def _binding_data(binding: ActionBinding | None) -> JsonValue:
     if binding is None:
         return None
     return [
-        binding.action_id, binding.ref.server_id, binding.ref.name, binding.ref.schema_digest,
-        binding.action_digest, binding.snapshot_digest, binding.config_version,
-        binding.policy_version, binding.integration_version, binding.state_version,
+        [binding.scope.agent_id, binding.scope.server_id, binding.scope.destination],
+        binding.run_id,
+        binding.actor_id,
+        binding.action_id,
+        binding.ref.server_id,
+        binding.ref.name,
+        binding.ref.schema_digest,
+        binding.action_digest,
+        binding.snapshot_digest,
+        binding.policy_digest,
+        binding.config_version,
+        binding.policy_version,
+        binding.integration_version,
+        binding.state_version,
         binding.effect.value,
     ]
 
@@ -60,11 +71,22 @@ def _binding_data(binding: ActionBinding | None) -> JsonValue:
 def _binding(value: JsonValue) -> ActionBinding | None:
     if value is None:
         return None
-    v = _array(value, 11)
+    v = _array(value, 15)
+    agent, server, destination = _array(v[0], 3)
     return ActionBinding(
-        _text(v[0]), ToolRef(_text(v[1]), _text(v[2]), _text(v[3])),
-        _text(v[4]), _text(v[5]), _text(v[6]), _text(v[7]), _text(v[8]),
-        _int(v[9]), ActionEffect(_text(v[10])),
+        StateScope(_text(agent), _text(server), _text(destination)),
+        _text(v[1]),
+        _text(v[2]),
+        _text(v[3]),
+        ToolRef(_text(v[4]), _text(v[5]), _text(v[6])),
+        _text(v[7]),
+        _text(v[8]),
+        _text(v[9]),
+        _text(v[10]),
+        _text(v[11]),
+        _text(v[12]),
+        _int(v[13]),
+        ActionEffect(_text(v[14])),
     )
 
 
@@ -72,7 +94,9 @@ def _outcome_data(outcome: OutcomeEvidence | None) -> JsonValue:
     if outcome is None:
         return None
     return [
-        outcome.status.value, outcome.evidence.value, outcome.state_changed,
+        outcome.status.value,
+        outcome.evidence.value,
+        outcome.state_changed,
         None if outcome.cause is None else outcome.cause.value,
     ]
 
@@ -84,7 +108,9 @@ def _outcome(value: JsonValue) -> OutcomeEvidence | None:
     if changed is not None and not isinstance(changed, bool):
         raise LedgerError("invalid ledger record")
     return OutcomeEvidence(
-        ExecutionStatus(_text(status)), EvidenceLevel(_text(evidence)), changed,
+        ExecutionStatus(_text(status)),
+        EvidenceLevel(_text(evidence)),
+        changed,
         None if cause is None else FailureKind(_text(cause)),
     )
 
@@ -93,11 +119,20 @@ def encode_event(event: LedgerEvent) -> str:
     if not isinstance(event, LedgerEvent):
         raise LedgerError("invalid ledger record")
     data: list[JsonValue] = [
-        event.version, [event.scope.agent_id, event.scope.server_id, event.scope.destination],
-        event.run_id, event.sequence, event.observed_at.isoformat(), event.kind.value,
-        event.attempt, event.correlation_id, _binding_data(event.binding),
-        None if event.reason is None else event.reason.value, event.reviewer_id,
-        _outcome_data(event.outcome), event.source_sequence, event.batch_count,
+        event.version,
+        [event.scope.agent_id, event.scope.server_id, event.scope.destination],
+        event.run_id,
+        event.sequence,
+        event.observed_at.isoformat(),
+        event.kind.value,
+        event.attempt,
+        event.correlation_id,
+        _binding_data(event.binding),
+        None if event.reason is None else event.reason.value,
+        event.reviewer_id,
+        _outcome_data(event.outcome),
+        event.source_sequence,
+        event.batch_count,
     ]
     text = json.dumps(data, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     if len(text) > MAX_EVENT_BYTES:
@@ -114,11 +149,19 @@ def decode_event(text: str) -> LedgerEvent:
         agent, server, destination = _array(v[1], 3)
         event = LedgerEvent(
             StateScope(_text(agent), _text(server), _text(destination)),
-            _text(v[2]), _int(v[3]), datetime.fromisoformat(_text(v[4])),
-            EventKind(_text(v[5])), _optional_int(v[6]), _optional_text(v[7]),
-            _binding(v[8]), None if v[9] is None else EventReason(_text(v[9])),
-            _optional_text(v[10]), _outcome(v[11]), _optional_int(v[12]),
-            _optional_int(v[13]), _int(v[0]),
+            _text(v[2]),
+            _int(v[3]),
+            datetime.fromisoformat(_text(v[4])),
+            EventKind(_text(v[5])),
+            _optional_int(v[6]),
+            _optional_text(v[7]),
+            _binding(v[8]),
+            None if v[9] is None else EventReason(_text(v[9])),
+            _optional_text(v[10]),
+            _outcome(v[11]),
+            _optional_int(v[12]),
+            _optional_int(v[13]),
+            _int(v[0]),
         )
         if encode_event(event) != text:
             raise LedgerError("noncanonical ledger record")
