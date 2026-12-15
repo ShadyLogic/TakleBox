@@ -19,6 +19,7 @@ from taklebox.core.contracts import (
     RawToolResult,
     ToolDescriptor,
     ToolProposal,
+    TokenUsage,
     ToolRef,
 )
 from taklebox.core.engine import (
@@ -278,3 +279,57 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         events = self.store.query_ledger_events(SCOPE, "run")
         self.assertEqual(events[-2].kind, EventKind.COMMITTED)
         self.assertEqual(events[-1].reason, EventReason.UNCERTAIN)
+
+    async def test_provider_failure_recorded_without_payload(self) -> None:
+        class BrokenProvider(Provider):
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                raise RuntimeError("provider-diagnostic-canary")
+
+        transport = Transport()
+        report = await self._run(BrokenProvider(), transport)
+        self.assertEqual(report.stop, StopReason.PROVIDER)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.PROVIDER_FAILED)
+        self.assertEqual(events[-2].reason, EventReason.PROVIDER)
+        self.assertNotIn(b"canary", self.path.read_bytes())
+
+    async def test_invalid_provider_usage_prevents_dispatch(self) -> None:
+        class BadUsage(Provider):
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                result = await super().generate(request)
+                return InferenceResult(
+                    result.context,
+                    result.finish,
+                    proposals=result.proposals,
+                    usage=TokenUsage(1000000, 0),
+                )
+
+        transport = Transport()
+        report = await self._run(BadUsage(), transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.PROVIDER_FAILED)
+
+    async def test_duplicate_provider_id_refused_before_second_dispatch(self) -> None:
+        class DuplicateProvider(Provider):
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                self.requests.append(request)
+                return InferenceResult(
+                    request.context,
+                    FinishReason.TOOL_CALLS,
+                    proposals=(PROPOSAL,),
+                )
+
+        transport = Transport()
+        report = await self._run(DuplicateProvider(), transport)
+        self.assertEqual(report.stop, StopReason.INVALID)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 1)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.REFUSED)
+        self.assertEqual(events[-2].reason, EventReason.DUPLICATE)
+        self.assertNotIn(b"canary", self.path.read_bytes())
