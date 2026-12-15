@@ -500,11 +500,9 @@ class SQLiteStateStore:
                 or action.secret_references
             ):
                 raise StateError("ledger approval mismatch")
-            if (
-                len(history) + 1 + _TERMINAL_RESERVE > MAX_EVENT_COUNT
-                or size + len(encode_event(event)) + _TERMINAL_RESERVE * MAX_EVENT_BYTES
-                > MAX_EXPORT_BYTES
-            ):
+            reserved_count = len(history) + 1 + _TERMINAL_RESERVE
+            reserved_bytes = size + len(encode_event(event)) + _TERMINAL_RESERVE * MAX_EVENT_BYTES
+            if reserved_count > MAX_EVENT_COUNT or reserved_bytes > MAX_EXPORT_BYTES:
                 raise StateError("ledger terminal capacity unavailable")
             self._begin(intent)
             self._append_ledger(scope, run_id, (event,))
@@ -607,6 +605,14 @@ class SQLiteStateStore:
                 or binding is None
                 or binding.action_id != intent.key.action_id
                 or binding.action_digest != intent.action_digest
+                or binding.ref != intent.ref
+                or binding.actor_id != intent.action_scope.actor_id
+                or binding.snapshot_digest != intent.action_scope.snapshot_digest
+                or binding.config_version != intent.action_scope.config_version
+                or binding.policy_version != intent.action_scope.policy_version
+                or binding.integration_version != intent.action_scope.integration_version
+                or binding.state_version != intent.expected_version
+                or binding.effect != intent.effect
                 or source.observed_at != intent.created_at
             ):
                 raise StateError("ledger terminal intent mismatch")
