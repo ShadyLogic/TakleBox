@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0](docs/verification/m0-acceptance.md), [M1](docs/verification/m1-acceptance.md) and [M2](docs/verification/m2-acceptance.md) accepted and promoted. M2 delivers synthetic controlled execution with shared argument validation, default-deny policy, immutable single-use approvals, execution budgets and negative security regression coverage. M3 credentials/state design is next; implementation NOT RUN. No live inference, real service execution, production security guarantees or deployment have been validated.
+**Status:** [M0](docs/verification/m0-acceptance.md), [M1](docs/verification/m1-acceptance.md) and [M2](docs/verification/m2-acceptance.md) accepted and promoted. M2 delivers synthetic controlled execution with shared argument validation, default-deny policy, immutable single-use approvals, execution budgets and negative security regression coverage. [M3 credentials/state design proposed](docs/decisions/0004-credentials-state.md); implementation NOT RUN. No live inference, real service execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -49,6 +49,7 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M2.5 controlled execution](docs/verification/m2-controlled-execution.md) | Single synthetic dispatch path and integrated guards |
 | [M2.6 security verification](docs/verification/m2-security-matrix.md) | Negative security matrix and exact integrated evidence |
 | [M2 acceptance](docs/verification/m2-acceptance.md) | Final scoped acceptance, promotion evidence and residual limitations |
+| [ADR 0004](docs/decisions/0004-credentials-state.md) | Proposed M3 credential, verified state and recovery design |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
