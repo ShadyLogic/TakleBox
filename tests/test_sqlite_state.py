@@ -32,7 +32,7 @@ from taklebox.core.state import (
     StateStore,
     TerminalRecord,
 )
-from taklebox.sqlite_state import SQLITE_SCHEMA_VERSION, _SCHEMA_V1, SQLiteStateStore
+from taklebox.sqlite_state import _SCHEMA_V1, SQLITE_SCHEMA_VERSION, SQLiteStateStore
 
 SCOPE = StateScope("agent", "alpha", "target")
 REF = ToolRef("alpha", "capture", "a" * 64)
