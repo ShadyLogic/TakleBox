@@ -251,6 +251,7 @@ async def run_controlled(
                     if grant.ref.server_id == target.server_id
                     and grant.destination == target.destination
                     and grant.effect != ActionEffect.DESTRUCTIVE
+                    and not grant.managed_fields
                 )
                 projected = registry.project(refs)
             except (PolicyError, RegistryError):
