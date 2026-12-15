@@ -244,9 +244,11 @@ class SQLiteStateStore:
                 raise StateError("invalid ledger run start")
             if self._unresolved(event.scope):
                 raise StateError("unresolved dispatch intent")
-            if self._db.execute(
-                "SELECT 1 FROM action_records WHERE run_id = ? LIMIT 1", (event.run_id,)
-            ).fetchone() is not None:
+            existing = self._db.execute(
+                "SELECT 1 FROM action_records WHERE run_id = ? LIMIT 1",
+                (event.run_id,),
+            ).fetchone()
+            if existing is not None:
                 raise StateError("legacy run identity already used")
             baseline = self._load(event.scope)
             payload = encode_snapshot(baseline)
@@ -261,7 +263,11 @@ class SQLiteStateStore:
             return baseline
 
     def _ledger_history(
-        self, scope: StateScope, run_id: str, *, allow_empty: bool = False
+        self,
+        scope: StateScope,
+        run_id: str,
+        *,
+        allow_empty: bool = False,
     ) -> tuple[StateSnapshot, tuple[LedgerEvent, ...], int]:
         """Read and validate a bounded exact-scope history inside the caller's transaction."""
         check_identity(run_id)
@@ -299,14 +305,20 @@ class SQLiteStateStore:
         history = tuple(events)
         if history:
             validate_lifecycle(
-                history, scope=scope, run_id=run_id, baseline_version=baseline.version
+                history,
+                scope=scope,
+                run_id=run_id,
+                baseline_version=baseline.version,
             )
         elif not allow_empty:
             raise StateError("missing ledger run start")
         return baseline, history, size
 
     def _append_ledger(
-        self, scope: StateScope, run_id: str, events: tuple[LedgerEvent, ...]
+        self,
+        scope: StateScope,
+        run_id: str,
+        events: tuple[LedgerEvent, ...],
     ) -> None:
         """Internal append primitive; caller owns the transaction and state grouping."""
         if not isinstance(events, tuple) or not 1 <= len(events) <= MAX_QUERY_PAGE:
@@ -315,7 +327,10 @@ class SQLiteStateStore:
         if len(history) + len(events) > MAX_EVENT_COUNT:
             raise StateError("ledger event limit exceeded")
         validate_lifecycle(
-            history + events, scope=scope, run_id=run_id, baseline_version=baseline.version
+            history + events,
+            scope=scope,
+            run_id=run_id,
+            baseline_version=baseline.version,
         )
         encoded: list[tuple[str, str, int, str]] = []
         for event in events:
@@ -330,7 +345,10 @@ class SQLiteStateStore:
         )
 
     def append_ledger_events(
-        self, scope: StateScope, run_id: str, events: tuple[LedgerEvent, ...]
+        self,
+        scope: StateScope,
+        run_id: str,
+        events: tuple[LedgerEvent, ...],
     ) -> None:
         """Append pre-dispatch evidence only; effect-bearing operations require atomic ports."""
         with self._transaction():
@@ -350,13 +368,15 @@ class SQLiteStateStore:
                 EventKind.BATCH_REFUSED,
                 EventKind.RUN_STOPPED,
             }
-            if any(
-                not isinstance(event, LedgerEvent) or event.kind not in allowed for event in events
-            ):
-                raise StateError("ledger event requires atomic state operation")
+            for event in events:
+                if not isinstance(event, LedgerEvent) or event.kind not in allowed:
+                    raise StateError("ledger event requires atomic state operation")
             baseline, history, _ = self._ledger_history(scope, run_id)
             progress = validate_lifecycle(
-                history, scope=scope, run_id=run_id, baseline_version=baseline.version
+                history,
+                scope=scope,
+                run_id=run_id,
+                baseline_version=baseline.version,
             )
             if self._unresolved(scope) or self._load(scope).version != progress.state_version:
                 raise StateError("ledger state no longer current")
@@ -369,7 +389,12 @@ class SQLiteStateStore:
             return baseline
 
     def query_ledger_events(
-        self, scope: StateScope, run_id: str, *, after: int = 0, limit: int = MAX_QUERY_PAGE
+        self,
+        scope: StateScope,
+        run_id: str,
+        *,
+        after: int = 0,
+        limit: int = MAX_QUERY_PAGE,
     ) -> tuple[LedgerEvent, ...]:
         """Read validated events in sequence order after an exclusive cursor."""
         with self._transaction():
@@ -387,9 +412,11 @@ class SQLiteStateStore:
 
     def begin(self, intent: DispatchIntent) -> None:
         with self._transaction():
-            if self._db.execute(
-                "SELECT 1 FROM ledger_runs WHERE run_id = ?", (intent.key.run_id,)
-            ).fetchone() is not None:
+            existing = self._db.execute(
+                "SELECT 1 FROM ledger_runs WHERE run_id = ?",
+                (intent.key.run_id,),
+            ).fetchone()
+            if existing is not None:
                 raise StateError("ledger run requires atomic intent operation")
             encoded = encode_intent(intent)
             if decode_intent(encoded) != intent:
