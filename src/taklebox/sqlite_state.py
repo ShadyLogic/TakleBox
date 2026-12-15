@@ -805,13 +805,16 @@ class SQLiteStateStore:
                 ),
                 None,
             )
-            if event is None or event != self._reconciled_event(
+            if event is None:
+                raise StateError("missing ledger reconciliation evidence")
+            expected = self._reconciled_event(
                 intent,
                 terminal,
                 record,
                 history,
                 event.sequence,
-            ):
+            )
+            if event != expected:
                 raise StateError("ledger reconciliation evidence mismatch")
         return record
 
@@ -861,10 +864,7 @@ class SQLiteStateStore:
         updated = apply_reconciliation(snapshot, intent, terminal, record)
         payload = encode_reconciliation(record)
         state_payload = encode_snapshot(updated)
-        if (
-            decode_reconciliation(payload) != record
-            or decode_snapshot(state_payload) != updated
-        ):
+        if decode_reconciliation(payload) != record or decode_snapshot(state_payload) != updated:
             raise StateError("invalid reconciliation encoding")
         self._db.execute(
             "INSERT INTO reconciliation_records(run_id, action_id, evidence_id, payload, "
