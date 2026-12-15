@@ -577,8 +577,7 @@ class SQLiteStateStore:
         if result.rowcount != 1:
             raise StateError("terminal record conflict")
         result = self._db.execute(
-            "UPDATE state_snapshots SET version = ?, payload = ? "
-            "WHERE scope = ? AND version = ?",
+            "UPDATE state_snapshots SET version = ?, payload = ? WHERE scope = ? AND version = ?",
             (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
         )
         if result.rowcount != 1:
