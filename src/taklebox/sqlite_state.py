@@ -154,10 +154,11 @@ class SQLiteStateStore:
             if snapshot.version != intent.expected_version:
                 raise StateError("stale dispatch intent")
             key = scope_key(intent.scope)
-            if self._db.execute(
+            unresolved = self._db.execute(
                 "SELECT 1 FROM action_records WHERE scope = ? AND status IN ('PENDING','UNKNOWN')",
                 (key,),
-            ).fetchone() is not None:
+            ).fetchone()
+            if unresolved is not None:
                 raise StateError("unresolved dispatch intent")
             self._db.execute(
                 "INSERT INTO state_snapshots(scope, version, payload) VALUES(?, ?, ?) "
@@ -251,9 +252,10 @@ class SQLiteStateStore:
             intents = []
             for run, action in rows:
                 intent, status, terminal = self._stored_intent(ActionKey(run, action))
-                if intent.scope != scope or (
+                unknown_without_terminal = (
                     status == ExecutionStatus.UNKNOWN.value and terminal is None
-                ):
+                )
+                if intent.scope != scope or unknown_without_terminal:
                     raise StateError("unresolved intent mismatch")
                 intents.append(intent)
             return tuple(intents)
