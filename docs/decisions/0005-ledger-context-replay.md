@@ -1,6 +1,6 @@
 # ADR 0005: M4 ledger, bounded context and offline replay
 
-Date: 2026-12-15. Status: PROPOSED for maintainer review. M3 acceptance, promotion and branch recovery closed; M4 implementation and acceptance NOT RUN.
+Date: 2026-12-15. Status: ACCEPTED via PR #45; candidate CI 49619331153 and integrated dev CI 49619508884 PASS both jobs, zero file differences. M4.1a candidate below; M4 acceptance NOT RUN.
 
 ## Context and decision
 
@@ -33,7 +33,8 @@ Prefer typed runtime-owned event records in the same SQLite transaction boundary
 
 | Increment | Scope and required evidence |
 | --- | --- |
-| M4.1 | Typed events, lifecycle validation, fixed reason codes, codec and bounds; invalid/scope/canary/sequence negatives |
+| M4.1a | Typed event variants, fixed reason codes, canonical codec and bounds; structural/scope/canary negatives |
+| M4.1b | Bounded ordered lifecycle validation, exact links and binding consistency, duplicate and sequence negatives |
 | M4.2a | SQLite v3 schema/migration and bounded scoped query, transactional append and exact M3 compatibility |
 | M4.2b | Integrate lifecycle recording into existing run_controlled; approvals/refusals and atomic intent/terminal/delta/recovery; fail closed and process-exit tests |
 | M4.3 | Deterministic context packer, trusted accounting/window seam and composed budget enforcement; mock provider negative matrix |
@@ -41,4 +42,4 @@ Prefer typed runtime-owned event records in the same SQLite transaction boundary
 | M4.5 | Quiesced backup/restore/migration verification and source preservation; fresh destinations, failure/rollback and credential-loss tests |
 | M4.6 | Composed R08-R11/T01/T02/T05/T06/T07/T10 regression matrix including canary scans of messages/reports/logs/DB/journals/exports/backups; scoped acceptance and reviewed promotion |
 
-All increments NOT RUN. Split further if needed, keep prior gates and approved E-M1-01. Design acceptance is not milestone acceptance. Any missing R08-R11 requirement is BLOCKED unless explicitly addressed or excepted by maintainer; no new exception proposed here. Synthetic trusted serial fixture only: no real credentials, live services, production guarantees, authenticated reviewers, concurrency, global retention automation, exactly-once or tamper-proof claims. No settings, license, dependencies or deployment changes. Follow exact-head MERGE WHEN GREEN workflow and verify each integrated push before the next increment.
+M4.1a candidate: [typed ledger records](../verification/m4-ledger-records.md); CI pending. Remaining increments NOT RUN. Split further if needed, keep prior gates and approved E-M1-01. Design acceptance is not milestone acceptance. Any missing R08-R11 requirement is BLOCKED unless explicitly addressed or excepted by maintainer; no new exception proposed here. Synthetic trusted serial fixture only: no real credentials, live services, production guarantees, authenticated reviewers, concurrency, global retention automation, exactly-once or tamper-proof claims. No settings, license, dependencies or deployment changes. Follow exact-head MERGE WHEN GREEN workflow and verify each integrated push before the next increment.
