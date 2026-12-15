@@ -1,0 +1,205 @@
+"""Local temporary SQLite contract and transaction failure tests."""
+
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from taklebox.core.contracts import (
+    EvidenceLevel,
+    ExecutionOutcome,
+    ExecutionStatus,
+    JsonObject,
+    OperationContext,
+    ToolRef,
+)
+from taklebox.core.credentials import SecretRef, SecretScope
+from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
+from taklebox.core.state import (
+    DispatchIntent,
+    Fact,
+    StateDelta,
+    StateError,
+    StateScope,
+    StateSnapshot,
+    StateStore,
+    TerminalRecord,
+)
+from taklebox.sqlite_state import SQLiteStateStore
+
+SCOPE = StateScope("agent", "alpha", "target")
+REF = ToolRef("alpha", "capture", "a" * 64)
+REFERENCE = SecretRef(
+    "fixture-ref", SecretScope("agent", ToolRef("alpha", "use", "b" * 64), "target", "managed"), 1
+)
+NOW = datetime(2026, 12, 15, tzinfo=UTC)
+DELTA = StateDelta((Fact("ready", True), Fact("count", 2)), (REFERENCE,))
+
+
+def _intent(
+    snapshot: StateSnapshot, action_id: str = "action", call_id: str = "call"
+) -> DispatchIntent:
+    scope = ActionScope(
+        "actor",
+        snapshot.scope.agent_id,
+        "run",
+        "c" * 64,
+        "cfg",
+        "pol",
+        "integration",
+        str(snapshot.version),
+    )
+    ref = replace(REF, server_id=snapshot.scope.server_id)
+    action = EffectiveAction(
+        scope,
+        "d" * 64,
+        action_id,
+        call_id,
+        ref,
+        snapshot.scope.destination,
+        JsonObject(),
+        ActionEffect.READ_ONLY,
+    )
+    return DispatchIntent.from_action(action, snapshot, OperationContext("run", call_id, 100), NOW)
+
+
+def _success(intent: DispatchIntent) -> TerminalRecord:
+    outcome = ExecutionOutcome(
+        intent.context, ExecutionStatus.SUCCESS, EvidenceLevel.APPLICATION, True
+    )
+    return TerminalRecord(intent.key, outcome, NOW + timedelta(seconds=1))
+
+
+class SQLiteStateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "state.sqlite3"
+        self.store = SQLiteStateStore(self.path)
+        self.addCleanup(self.store.close)
+
+    def test_durable_intent_then_atomic_terminal_and_state(self) -> None:
+        port: StateStore = self.store
+        initial = port.load(SCOPE)
+        intent = _intent(initial)
+        port.begin(intent)
+        self.assertEqual(port.unresolved(SCOPE), (intent,))
+        self.assertIsNone(self.store.read_terminal(intent.key))
+        self.store.close()
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), initial)
+            self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+            terminal = _success(intent)
+            updated = reopened.commit(intent, terminal, DELTA)
+            self.assertEqual(updated.version, 1)
+            self.assertTrue(updated.contains_references((REFERENCE,)))
+            self.assertEqual(updated.facts[0].source, intent.key)
+            self.assertEqual(reopened.read_terminal(intent.key), terminal)
+            self.assertEqual(reopened.unresolved(SCOPE), ())
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.read_terminal(intent.key), terminal)
+            with self.assertRaises(StateError):
+                reopened.commit(intent, terminal, DELTA)
+
+    def test_duplicates_stale_and_unresolved_scopes(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self.store.begin(intent)
+        for blocked in (intent, _intent(initial, "second", "second")):
+            with self.subTest(blocked=blocked), self.assertRaises(StateError):
+                self.store.begin(blocked)
+        other_scope = replace(SCOPE, agent_id="other")
+        other = self.store.load(other_scope)
+        with self.assertRaises(StateError):
+            self.store.begin(_intent(other, "other", "call"))
+        other_intent = _intent(other, "other", "other")
+        self.store.begin(other_intent)
+        self.assertEqual(self.store.unresolved(other_scope), (other_intent,))
+        updated = self.store.commit(intent, _success(intent), DELTA)
+        with self.assertRaises(StateError):
+            self.store.begin(_intent(initial, "stale", "stale"))
+        for duplicate in (
+            _intent(updated, "action", "new"),
+            _intent(updated, "new", "call"),
+        ):
+            with self.subTest(duplicate=duplicate), self.assertRaises(StateError):
+                self.store.begin(duplicate)
+        next_intent = _intent(updated, "next", "next")
+        self.store.begin(next_intent)
+        self.assertEqual(self.store.unresolved(SCOPE), (next_intent,))
+
+    def test_unknown_blocks_after_reopen_and_never_advances_state(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self.store.begin(intent)
+        outcome = ExecutionOutcome(
+            intent.context, ExecutionStatus.UNKNOWN, EvidenceLevel.NONE, None
+        )
+        terminal = TerminalRecord(intent.key, outcome, NOW)
+        with self.assertRaises(StateError):
+            self.store.commit(intent, terminal, DELTA)
+        self.assertEqual(self.store.commit(intent, terminal, StateDelta()), initial)
+        self.store.close()
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.read_terminal(intent.key), terminal)
+            self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+            self.assertEqual(reopened.load(SCOPE), initial)
+            with self.assertRaises(StateError):
+                reopened.begin(_intent(initial, "second", "second"))
+
+    def test_atomic_rollback_on_database_write_failure(self) -> None:
+        initial = self.store.load(SCOPE)
+        intent = _intent(initial)
+        self.store.begin(intent)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER fixture_abort BEFORE UPDATE ON state_snapshots "
+                "BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.commit(intent, _success(intent), DELTA)
+        self.assertEqual(self.store.load(SCOPE), initial)
+        self.assertIsNone(self.store.read_terminal(intent.key))
+        self.assertEqual(self.store.unresolved(SCOPE), (intent,))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TRIGGER fixture_abort")
+        self.store.close()
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), initial)
+            self.assertIsNone(reopened.read_terminal(intent.key))
+            self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+
+    def test_unavailable_and_unsupported_database_fail_closed(self) -> None:
+        intent = _intent(self.store.load(SCOPE))
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(StateError):
+                self.store.begin(intent)
+            db.rollback()
+        self.assertEqual(self.store.unresolved(SCOPE), ())
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA user_version = 2")
+        with self.assertRaises(StateError):
+            SQLiteStateStore(self.path)
+        invalid = self.path.with_name("invalid.sqlite3")
+        invalid.write_bytes(b"not a database")
+        with self.assertRaises(StateError):
+            SQLiteStateStore(invalid)
+
+    def test_malformed_snapshot_and_intent_fail_closed(self) -> None:
+        intent = _intent(self.store.load(SCOPE))
+        self.store.begin(intent)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE state_snapshots SET payload = ?", ("[]",))
+            db.execute("UPDATE action_records SET intent = ?", ("[]",))
+        with self.assertRaises(StateError):
+            self.store.load(SCOPE)
+        with self.assertRaises(StateError):
+            self.store.unresolved(SCOPE)
+        with self.assertRaises(StateError):
+            self.store.commit(intent, _success(intent), DELTA)

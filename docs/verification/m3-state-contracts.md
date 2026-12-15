@@ -1,6 +1,6 @@
 # M3.3a verified state and dispatch intent contracts
 
-Date: 2026-12-15. Status: candidate; R08/R09 partial, candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #34; R08/R09 partial.
 
 Baseline 8cb64a54097d769d97fcc9064ad225e2115e3d7f, [CI 49587889793](https://github.com/ShadyLogic/TakleBox/actions/runs/49587889793) PASS; [M3.2c receipt](m3-capture.md) records exact candidate and integration.
 
@@ -14,9 +14,13 @@ StateStore is a synchronous serial port, load/begin/commit/unresolved. Implement
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| State | Scoped immutable facts and refs with source provenance, bounded values, duplicate/version rejection | NOT RUN |
-| Transition | Verified application change only, no protocol/UNKNOWN advancement, optimistic and exact context checks | NOT RUN |
-| Intent | Committed reference gate, matching approval evidence, destructive denial and stale state rejection | NOT RUN |
-| Regression | Both unchanged locked CI jobs, M2/M3 tests | NOT RUN |
+| State | Scoped immutable facts and refs with source provenance, bounded values, duplicate/version rejection | PASS |
+| Transition | Verified application change only, no protocol/UNKNOWN advancement, optimistic and exact context checks | PASS |
+| Intent | Committed reference gate, matching approval evidence, destructive denial and stale state rejection | PASS |
+| Regression | Both unchanged locked CI jobs, M2/M3 tests | PASS |
 
 GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0, committed lock. Synthetic metadata only; no real secrets, network or I/O. Static review/line length checks; local locked execution NOT RUN. No dependency, CI or repository settings changes.
+
+## Final M3.3a receipt
+
+PR #34 head 1ba8ff875257e74e5fd9dd3aaf6a799e8d6373a1 [CI 49588578544](https://github.com/ShadyLogic/TakleBox/actions/runs/49588578544) PASS; integrated dev bc89233fc776fd4a48c939dbeccfbd6595601cec [CI 49588745765](https://github.com/ShadyLogic/TakleBox/actions/runs/49588745765) PASS. Both jobs, zero file differences; 135 tests/319 subtests, strict mypy 40 files, Ruff and both audits PASS. Synthetic scope only.
