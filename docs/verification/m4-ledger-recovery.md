@@ -1,0 +1,13 @@
+# M4.2b2 atomic ledger recovery and reviewed reconciliation
+
+Status: CANDIDATE; local locked Ruff/mypy/tests NOT RUN (pinned formatter and complete checkout unavailable). Base dev 470e47cae5c57559e75cdac0fb8243b7ee642813; [M4.2b1 receipt](m4-ledger-atomic.md) PASS.
+
+R08/R09, T05/T06/T10. Explicit recover_ledger and reconcile_ledger operations share the existing SQLite transaction. Recovery checks exact scoped durable intent and original history, commits UNKNOWN with no state change and appends RECOVERED_UNKNOWN linked to DISPATCH_INTENT plus RUN_STOPPED. An existing UNKNOWN remains blocked and is not duplicated. Legacy recovery through recover_ledger retains legacy semantics without inventing events; legacy recover/reconcile cannot bypass ledger-owned pending or reconciliation grouping. A process exit before or after a synthetic local marker is not evidence of actual remote invocation. No blind retry.
+
+Reviewed reconciliation ties original UNKNOWN (either recovered or committed) to exact durable action, outcome, timestamp, reviewer and existing unique evidence record; apply_reconciliation retains historical terminal and facts-only delta. Commit reconciliation row, updated snapshot and linked RECONCILED event together. Validate corresponding ledger evidence when resolving UNKNOWN state; missing row or mismatch blocks further admission. Preserve original correlation where known. Reserve inherited M4.2b1 capacity; storage failure rolls back and preserves uncertainty.
+
+Tests cover reopen/repeat recovery, exact reviewed evidence, legacy bypass, mismatch, missing reconciliation record, rollback of both operations and subprocess exits before/after synthetic marker and after commit. Static Ruff preflight: reviewed import groups, indentation-sensitive string wrapping, multiline calls, trailing commas and line lengths, including extracted helper bodies; exact locked tools not available locally. CI retains exact formatter diagnostics and all gates. No executor, schema, workflow, dependency, protection settings or live service changes. M4.2b3 composition remains NOT RUN; no new exception. Public history exposure audit remains outstanding.
+
+## Integrated verification
+
+PR #51 final head d91a191993e2f4d799a845a75194f67a0df0140f [candidate CI 49629892271](https://github.com/ShadyLogic/TakleBox/actions/runs/49629892271) PASS both jobs. Merged 2026-12-15 19:40:48 UTC; dev b809ecba47773dd6b0dada8d2f1ae41e868ad823 [push CI 49630157937](https://github.com/ShadyLogic/TakleBox/actions/runs/49630157937) PASS both jobs, zero differences. Earlier run 49628796840 failed one Ruff generator condition wrap only; 206 tests and 430 subtests passed. Applied exact formatter diff. Main unchanged, dev preserved.

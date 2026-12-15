@@ -1,6 +1,6 @@
 # M3.6 negative security and durability verification
 
-Date: 2026-12-15. Status: merged and verified via PR #41; R07-R09 scoped verification PASS. Formal acceptance and promotion pending.
+Date: 2026-12-15. Status: merged and verified via PR #41; R07-R09 scoped verification PASS. Formal acceptance and promotion PASS; see [final M3 receipt](m3-acceptance.md).
 
 Baseline c2b173234dca06cdd38bd193b098e9cf8d33d3b5, [CI 49612974443](https://github.com/ShadyLogic/TakleBox/actions/runs/49612974443) PASS both jobs; 169 tests/330 subtests, strict mypy 44 files, Ruff, both audits, clean wheel. See [ADR 0004](../decisions/0004-credentials-state.md) and [M3.5b receipt](m3-reconciliation.md).
 
@@ -25,4 +25,4 @@ Local pinned Ruff and locked execution unavailable; static review only. Exact ho
 
 ## Final M3.6 receipt
 
-PR #41 head 2dfa0b8b0051870912d89217193a2c778f38766f [CI 49613750813](https://github.com/ShadyLogic/TakleBox/actions/runs/49613750813) PASS; integrated dev 00b2ccb35383eb7856b2119a8fc8afdba6c0e603 [CI 49613943124](https://github.com/ShadyLogic/TakleBox/actions/runs/49613943124) PASS. Both jobs, zero file differences, 173 tests/332 subtests in 12.48s, strict mypy 44 files, Ruff lint/format, both audits and clean wheel PASS. Actual rollback journal samples required by successful capture/use test. Test/docs-only increment. See [M3 acceptance candidate](m3-acceptance.md).
+PR #41 head 2dfa0b8b0051870912d89217193a2c778f38766f [CI 49613750813](https://github.com/ShadyLogic/TakleBox/actions/runs/49613750813) PASS; integrated dev 00b2ccb35383eb7856b2119a8fc8afdba6c0e603 [CI 49613943124](https://github.com/ShadyLogic/TakleBox/actions/runs/49613943124) PASS. Both jobs, zero file differences, 173 tests/332 subtests in 12.48s, strict mypy 44 files, Ruff lint/format, both audits and clean wheel PASS. Actual rollback journal samples required by successful capture/use test. Test/docs-only increment. See [M3 acceptance and promotion receipt](m3-acceptance.md).
