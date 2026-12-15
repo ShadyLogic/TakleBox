@@ -1,6 +1,7 @@
 """Composed ledger execution through the existing controlled fixture path."""
 
 import asyncio
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -46,6 +47,7 @@ from taklebox.core.policy import (
 )
 from taklebox.core.registry import ToolRegistry
 from taklebox.core.state import StateError, StateScope
+from taklebox.replay import replay_export
 from taklebox.sqlite_state import SQLiteStateStore
 
 SCHEMA = JsonObject('{"type":"object","properties":{},"additionalProperties":false}')
@@ -225,6 +227,11 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         events = self.store.query_ledger_events(SCOPE, "run")
         self.assertEqual(events[-2].kind, EventKind.APPROVAL_DENIED)
         self.assertIsNotNone(events[-2].reviewer_id)
+        audit = json.loads(replay_export(self.store.export_ledger_run(SCOPE, "run")).report)
+        self.assertEqual(audit["attempted"], 1)
+        self.assertEqual(audit["refused"], 1)
+        self.assertEqual(audit["approved"], 0)
+        self.assertTrue(audit["events"][-2]["reviewer_recorded"])
 
     async def test_batch_refusal_is_bounded(self) -> None:
         provider = Provider((PROPOSAL, ToolProposal("second", ALIAS, JsonObject())))
@@ -236,6 +243,11 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         events = self.store.query_ledger_events(SCOPE, "run")
         self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
         self.assertEqual(events[1].batch_count, 2)
+        audit = json.loads(replay_export(self.store.export_ledger_run(SCOPE, "run")).report)
+        self.assertEqual(audit["attempted"], 2)
+        self.assertEqual(audit["refused"], 2)
+        self.assertEqual(audit["batch_summary_only_refusals"], 0)
+        self.assertEqual(audit["observed_local_invocations"], 0)
         self.assertEqual(
             tuple(event.kind for event in events[2:]),
             (
@@ -258,6 +270,11 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(events), 3)
         self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
         self.assertEqual(events[1].batch_count, 33)
+        audit = json.loads(replay_export(self.store.export_ledger_run(SCOPE, "run")).report)
+        self.assertEqual(audit["attempted"], 33)
+        self.assertEqual(audit["refused"], 33)
+        self.assertEqual(audit["batch_summary_only_refusals"], 33)
+        self.assertEqual(audit["observed_local_invocations"], 0)
 
     async def test_admission_failure_never_generates(self) -> None:
         provider = Provider()

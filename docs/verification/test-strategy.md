@@ -50,3 +50,5 @@ M4.3a [pure context packer](m4-context-packer.md) merged and verified. M4.3b [tr
 M4.3b [trusted input accounting](m4-input-accounting.md) merged and verified. M4.3c [bounded executor context](m4-context-executor.md) candidate; offline replay, backup/restore and M4 acceptance NOT RUN.
 
 M4.3c [bounded executor context](m4-context-executor.md) merged and verified. M4.4a [offline export](m4-run-export.md) candidate; replay reports, backup/restore and final matrix NOT RUN.
+
+M4.4a [offline export](m4-run-export.md) merged and verified. M4.4b [offline replay/reporting](m4-replay.md) candidate; backup/restore and final matrix NOT RUN.

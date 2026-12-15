@@ -1,5 +1,7 @@
 """Atomic ledger intent and terminal persistence in synthetic SQLite fixtures."""
 
+import hashlib
+import json
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +42,7 @@ from taklebox.core.state import (
     StateScope,
     TerminalRecord,
 )
+from taklebox.replay import replay_export
 from taklebox.sqlite_state import SQLiteStateStore
 
 SCOPE = StateScope("agent", "server", "target")
@@ -363,6 +366,14 @@ os._exit(0)
                         self.assertEqual(events[-2].kind, EventKind.RECOVERED_UNKNOWN)
                         self.assertEqual(events[-1].kind, EventKind.RUN_STOPPED)
                     self.assertEqual(reopened.load(SCOPE), self.baseline)
+                    replay = replay_export(reopened.export_ledger_run(SCOPE, "run"))
+                    audit = json.loads(replay.report)
+                    self.assertEqual(replay.snapshot, self.baseline)
+                    self.assertEqual(replay.evidence.actions[0].terminal, terminal)
+                    self.assertEqual(
+                        audit["observed_local_invocations"], int(phase == "after_commit")
+                    )
+                    self.assertEqual(audit["recovered_unknown"], int(phase != "after_commit"))
 
     def test_export_pending_and_committed_read_only(self) -> None:
         self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
@@ -460,3 +471,79 @@ os._exit(0)
             encode_export(replace(evidence, actions=(changed,)))
         with self.assertRaises(StateError):
             encode_export(replace(evidence, actions=(action, action)))
+
+    def test_replay_pending_recovered_and_reviewed(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        original = self.path.read_bytes()
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        pending = replay_export(encoded)
+        report = json.loads(pending.report)
+        self.assertEqual(pending.snapshot, self.baseline)
+        self.assertEqual(report["coverage"], "incomplete_prefix")
+        self.assertEqual(report["pending_intents"], 1)
+        self.assertEqual(report["dispatch_intents"], 1)
+        self.assertEqual(report["observed_local_invocations"], 0)
+        self.assertEqual(report["committed"], 0)
+        self.assertEqual(pending.report, replay_export(encoded).report)
+        self.assertEqual(self.path.read_bytes(), original)
+
+        self.store.recover_ledger(SCOPE, NOW + timedelta(seconds=2))
+        unknown = self.store.read_terminal(self.intent.key)
+        assert unknown is not None
+        recovered = replay_export(self.store.export_ledger_run(SCOPE, "run"))
+        report = json.loads(recovered.report)
+        self.assertEqual(report["recovered_unknown"], 1)
+        self.assertEqual(report["historical_unknown_terminals"], 1)
+        self.assertEqual(report["observed_local_invocations"], 0)
+        self.assertEqual(report["unresolved_unknown_attempt_sequence"], 2)
+        self.assertEqual(report["pending_intents"], 0)
+
+        review = self._review(unknown)
+        updated = self.store.reconcile_ledger(review)
+        original = self.path.read_bytes()
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        reviewed = replay_export(encoded)
+        report = json.loads(reviewed.report)
+        self.assertEqual(reviewed.snapshot, updated)
+        self.assertEqual(reviewed.evidence.actions[0].terminal, unknown)
+        self.assertEqual(reviewed.evidence.actions[0].delta, StateDelta())
+        self.assertEqual(reviewed.evidence.actions[0].reconciliation, review)
+        self.assertEqual(report["historical_unknown_terminals"], 1)
+        self.assertIsNone(report["unresolved_unknown_attempt_sequence"])
+        self.assertEqual(report["reviewed_reconciliations"], 1)
+        self.assertEqual(report["observed_local_invocations"], 0)
+        self.assertEqual(report["events"][-1]["source_sequence"], 6)
+        self.assertNotIn("fixture-reviewer", reviewed.report)
+        self.assertNotIn("fixture-evidence", reviewed.report)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(reviewed.report, replay_export(encoded).report)
+        version, digest, payload = json.loads(encoded)
+        changed = json.loads(payload)
+        changed[-1] = []
+        tampered = json.dumps(changed, ensure_ascii=True, separators=(",", ":"))
+        resigned = json.dumps(
+            [version, hashlib.sha256(tampered.encode("ascii")).hexdigest(), tampered],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        corrupt = json.dumps([version, "0" * len(digest), payload], separators=(",", ":"))
+        for malformed in (encoded + " ", encoded.replace("[1,", "[2,", 1), corrupt, resigned):
+            with self.assertRaises(StateError):
+                replay_export(malformed)
+        with patch("taklebox.replay.MAX_REPORT_BYTES", 1):
+            with self.assertRaises(StateError):
+                replay_export(encoded)
+
+    def test_replay_committed_unknown_keeps_invocation_evidence(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        terminal = self._terminal(ExecutionStatus.UNKNOWN)
+        self.store.commit_ledger(self.intent, terminal, StateDelta(), invoked_at=NOW)
+        replay = replay_export(self.store.export_ledger_run(SCOPE, "run"))
+        report = json.loads(replay.report)
+        self.assertEqual(replay.snapshot, self.baseline)
+        self.assertEqual(replay.evidence.actions[0].terminal, terminal)
+        self.assertEqual(report["observed_local_invocations"], 1)
+        self.assertEqual(report["committed"], 1)
+        self.assertEqual(report["historical_unknown_terminals"], 1)
+        self.assertEqual(report["recovered_unknown"], 0)
+        self.assertIsNone(report["events"][-2]["state_changed"])

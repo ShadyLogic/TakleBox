@@ -71,6 +71,7 @@ from taklebox.core.state import (
     StateSnapshot,
     TerminalRecord,
 )
+from taklebox.replay import replay_export
 from taklebox.secret_store import InMemorySecretStore
 from taklebox.sqlite_state import SQLiteStateStore
 
@@ -1334,6 +1335,15 @@ class LedgerManagedControlledTests(ManagedControlledTests):
         self.assertEqual(self.state.read_ledger_baseline(self.scope, self.run_id).version, 1)
         self.assertEqual(self.state.load(self.scope).version, 1)
         self.assertEqual(self.transport.calls, [])
+        replay = replay_export(self.state.export_ledger_run(self.scope, self.run_id))
+        audit = json.loads(replay.report)
+        self.assertEqual(replay.snapshot, self.state.load(self.scope))
+        self.assertEqual(audit["baseline_state_version"], 1)
+        self.assertEqual(audit["pre_ledger_history"], "not_established_by_this_export")
+        self.assertEqual(audit["approved"], 1)
+        self.assertEqual(audit["approval_consumed"], 1)
+        self.assertEqual(audit["refused"], 1)
+        self.assertEqual(audit["observed_local_invocations"], 0)
 
 
 class LedgerCaptureControlledTests(CaptureControlledTests):
@@ -1365,6 +1375,37 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
         self.assertEqual(self.state.load(self.scope).version, 1)
         self.assertEqual(self.state.unresolved(self.scope), ())
         self.assertFalse(self.value.value in repr(events), "canary in ledger events")
+        original = self.path.read_bytes()
+        encoded = self.state.export_ledger_run(self.scope, "run")
+        replay = replay_export(encoded)
+        audit = json.loads(replay.report)
+        self.assertEqual(replay.snapshot, self.state.load(self.scope))
+        self.assertEqual(replay.evidence.events, events)
+        self.assertEqual(len(replay.evidence.actions), 2)
+        for action in replay.evidence.actions:
+            self.assertEqual(action.terminal, self.state.read_terminal(action.intent.key))
+        delta = replay.evidence.actions[0].delta
+        assert delta is not None
+        reference = self.secrets.current(self.secret_scope)
+        self.assertEqual(delta.references, (reference,))
+        self.assertEqual(delta.facts, (Fact("ready", True),))
+        self.assertEqual(replay.evidence.actions[1].delta, StateDelta())
+        self.assertNotIn(reference.reference_id, replay.report)
+        terminal_rows = [row for row in audit["events"] if row["kind"] == "committed"]
+        self.assertEqual([row["evidence"] for row in terminal_rows], ["APPLICATION", "PROTOCOL"])
+        self.assertIs(terminal_rows[0]["state_changed"], True)
+        self.assertIsNone(terminal_rows[1]["state_changed"])
+        self.assertEqual(audit["attempted"], 2)
+        self.assertEqual(audit["approved"], 2)
+        self.assertEqual(audit["approval_consumed"], 2)
+        self.assertEqual(audit["dispatch_intents"], 2)
+        self.assertEqual(audit["observed_local_invocations"], 2)
+        self.assertEqual(audit["classified"], 2)
+        self.assertEqual(audit["committed"], 2)
+        self.assertEqual(audit["refused"], 0)
+        self.assertEqual(replay.report, replay_export(encoded).report)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assert_no_canary(encoded + replay.report)
         before = JsonObject(self.provider.requests[0].messages[1].text).to_mapping()
         after = JsonObject(self.provider.requests[1].messages[1].text).to_mapping()
         self.assertEqual(before["version"], 0)
