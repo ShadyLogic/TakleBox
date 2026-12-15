@@ -54,6 +54,7 @@ from taklebox.core.secret_store import SecretValue
 from taklebox.core.state import (
     DispatchIntent,
     Fact,
+    ReconciliationRecord,
     StateDelta,
     StateError,
     StateScope,
@@ -666,6 +667,28 @@ class DurableControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered.outcome.status, ExecutionStatus.UNKNOWN)
         self.assertEqual(recovered.outcome.evidence, EvidenceLevel.NONE)
         self.assertEqual(reopened.unresolved(self.scope), (intent,))
+        observed = datetime.now(UTC)
+        outcome = ExecutionOutcome(
+            intent.context, ExecutionStatus.REJECTED, EvidenceLevel.APPLICATION, False
+        )
+        record = ReconciliationRecord(
+            intent.scope,
+            intent.action_digest,
+            intent.expected_version,
+            "reviewed-no-effect",
+            "fixture-reviewer",
+            observed,
+            TerminalRecord(intent.key, outcome, observed),
+        )
+        self.assertEqual(reopened.reconcile(record).version, 0)
+        self.assertEqual(reopened.read_terminal(intent.key), recovered)
+        self.assertEqual(reopened.unresolved(self.scope), ())
+        # A later independent run still uses the normal authorization path.
+        self.provider = Provider(())
+        await self.execute(reopened)
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        self.assertEqual(self.report.dispatched, 0)
+        self.assertEqual(self.transport.calls, [REF])
 
     async def test_policy_change_after_begin_records_no_send(self) -> None:
         case = self

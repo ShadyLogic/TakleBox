@@ -9,10 +9,12 @@ from pathlib import Path
 from taklebox._state_codec import (
     decode_delta,
     decode_intent,
+    decode_reconciliation,
     decode_snapshot,
     decode_terminal,
     encode_delta,
     encode_intent,
+    encode_reconciliation,
     encode_snapshot,
     encode_terminal,
     scope_key,
@@ -21,17 +23,19 @@ from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionSt
 from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
+    ReconciliationRecord,
     StateDelta,
     StateError,
     StateScope,
     StateSnapshot,
     TerminalRecord,
+    apply_reconciliation,
     apply_terminal,
 )
 
-SQLITE_SCHEMA_VERSION = 1
+SQLITE_SCHEMA_VERSION = 2
 
-_SCHEMA = {
+_SCHEMA_V1 = {
     "state_snapshots": """
         CREATE TABLE state_snapshots (
             scope TEXT PRIMARY KEY NOT NULL,
@@ -72,6 +76,26 @@ _SCHEMA = {
 }
 
 
+_SCHEMA = {
+    **{name: sql for name, sql in _SCHEMA_V1.items() if name != "one_unresolved_per_scope"},
+    "one_pending_per_scope": """
+        CREATE UNIQUE INDEX one_pending_per_scope ON action_records(scope)
+        WHERE status = 'PENDING'
+    """,
+    "reconciliation_records": """
+        CREATE TABLE reconciliation_records (
+            run_id TEXT NOT NULL,
+            action_id TEXT NOT NULL,
+            evidence_id TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL CHECK(length(payload) <= 1048576),
+            state_version INTEGER NOT NULL CHECK(state_version >= 0),
+            PRIMARY KEY(run_id, action_id),
+            FOREIGN KEY(run_id, action_id) REFERENCES action_records(run_id, action_id)
+        ) STRICT
+    """,
+}
+
+
 class SQLiteStateStore:
     """File-backed state/intent port, not a credential vault or tamper-proof ledger."""
 
@@ -82,8 +106,12 @@ class SQLiteStateStore:
         except Exception:
             raise StateError("state store unavailable") from None
         try:
+            version = self._db.execute("PRAGMA user_version").fetchone()
             if existing:
-                self._validate_schema()
+                if version == (1,):
+                    self._validate_schema(1)
+                else:
+                    self._validate_schema()
             self._db.execute("PRAGMA foreign_keys = ON")
             if self._db.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
                 raise StateError("required journal mode unavailable")
@@ -96,24 +124,38 @@ class SQLiteStateStore:
                 with self._transaction():
                     for statement in _SCHEMA.values():
                         self._db.execute(statement)
-                    self._db.execute("PRAGMA user_version = 1")
+                    self._db.execute("PRAGMA user_version = 2")
+            elif version == (1,):
+                with self._transaction():
+                    self._validate_schema(1)
+                    self._validate_integrity()
+                    self._db.execute("DROP INDEX one_unresolved_per_scope")
+                    self._db.execute(_SCHEMA["one_pending_per_scope"])
+                    self._db.execute(_SCHEMA["reconciliation_records"])
+                    self._db.execute("PRAGMA user_version = 2")
+                    self._validate_schema()
+                    self._validate_integrity()
             self._validate_schema()
-            if self._db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise StateError("state store integrity check failed")
-            if self._db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                raise StateError("state store foreign key check failed")
+            self._validate_integrity()
         except Exception:
             self._db.close()
             raise StateError("state store initialization failed") from None
 
-    def _validate_schema(self) -> None:
-        if self._db.execute("PRAGMA user_version").fetchone() != (SQLITE_SCHEMA_VERSION,):
+    def _validate_integrity(self) -> None:
+        if self._db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise StateError("state store integrity check failed")
+        if self._db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise StateError("state store foreign key check failed")
+
+    def _validate_schema(self, version: int = SQLITE_SCHEMA_VERSION) -> None:
+        if self._db.execute("PRAGMA user_version").fetchone() != (version,):
             raise StateError("unsupported state store schema version")
         rows = self._db.execute(
             "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
         ).fetchall()
         actual = {name: " ".join(sql.split()) for name, sql in rows}
-        expected = {name: " ".join(sql.split()) for name, sql in _SCHEMA.items()}
+        schema = _SCHEMA_V1 if version == 1 else _SCHEMA
+        expected = {name: " ".join(sql.split()) for name, sql in schema.items()}
         if actual != expected:
             raise StateError("unexpected state store schema")
 
@@ -155,11 +197,7 @@ class SQLiteStateStore:
             if snapshot.version != intent.expected_version:
                 raise StateError("stale dispatch intent")
             key = scope_key(intent.scope)
-            unresolved = self._db.execute(
-                "SELECT 1 FROM action_records WHERE scope = ? AND status IN ('PENDING','UNKNOWN')",
-                (key,),
-            ).fetchone()
-            if unresolved is not None:
+            if self._unresolved(intent.scope):
                 raise StateError("unresolved dispatch intent")
             self._db.execute(
                 "INSERT INTO state_snapshots(scope, version, payload) VALUES(?, ?, ?) "
@@ -243,36 +281,101 @@ class SQLiteStateStore:
                 raise StateError("state version conflict")
             return updated
 
+    def _read_reconciliation(
+        self, intent: DispatchIntent, terminal: TerminalRecord | None
+    ) -> ReconciliationRecord | None:
+        row = self._db.execute(
+            "SELECT evidence_id, payload, state_version FROM reconciliation_records "
+            "WHERE run_id = ? AND action_id = ?",
+            (intent.key.run_id, intent.key.action_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if terminal is None:
+            raise StateError("reconciliation without terminal")
+        record = decode_reconciliation(row[1])
+        initial = StateSnapshot(intent.scope, intent.expected_version)
+        updated = apply_reconciliation(initial, intent, terminal, record)
+        if (
+            row[0] != record.evidence_id
+            or row[2] != updated.version
+            or self._load(intent.scope).version < updated.version
+        ):
+            raise StateError("invalid stored reconciliation")
+        return record
+
+    def read_reconciliation(self, key: ActionKey) -> ReconciliationRecord | None:
+        with self._transaction():
+            intent, _, terminal = self._stored_intent(key)
+            return self._read_reconciliation(intent, terminal)
+
+    def _unresolved(self, scope: StateScope) -> tuple[DispatchIntent, ...]:
+        rows = self._db.execute(
+            "SELECT run_id, action_id FROM action_records "
+            "WHERE scope = ? AND status IN ('PENDING','UNKNOWN') ORDER BY sequence",
+            (scope_key(scope),),
+        ).fetchall()
+        intents = []
+        for run, action in rows:
+            intent, status, terminal = self._stored_intent(ActionKey(run, action))
+            if intent.scope != scope:
+                raise StateError("unresolved intent mismatch")
+            if status == ExecutionStatus.UNKNOWN.value and terminal is None:
+                raise StateError("missing unknown terminal")
+            if self._read_reconciliation(intent, terminal) is None:
+                intents.append(intent)
+        if len(intents) > 1:
+            raise StateError("multiple unresolved intents")
+        return tuple(intents)
+
     def unresolved(self, scope: StateScope) -> tuple[DispatchIntent, ...]:
         with self._transaction():
-            rows = self._db.execute(
-                "SELECT run_id, action_id FROM action_records "
-                "WHERE scope = ? AND status IN ('PENDING','UNKNOWN') ORDER BY sequence",
-                (scope_key(scope),),
-            ).fetchall()
-            intents = []
-            for run, action in rows:
-                intent, status, terminal = self._stored_intent(ActionKey(run, action))
-                unknown_without_terminal = (
-                    status == ExecutionStatus.UNKNOWN.value and terminal is None
-                )
-                if intent.scope != scope or unknown_without_terminal:
-                    raise StateError("unresolved intent mismatch")
-                intents.append(intent)
-            return tuple(intents)
+            return self._unresolved(scope)
+
+    def reconcile(self, record: ReconciliationRecord) -> StateSnapshot:
+        """Atomically append reviewed evidence and update state, preserving UNKNOWN."""
+        with self._transaction():
+            intent, status, terminal = self._stored_intent(record.terminal.key)
+            if status != ExecutionStatus.UNKNOWN.value or terminal is None:
+                raise StateError("reconciliation requires historical UNKNOWN")
+            if self._unresolved(intent.scope) != (intent,):
+                raise StateError("reconciliation not current")
+            snapshot = self._load(intent.scope)
+            updated = apply_reconciliation(snapshot, intent, terminal, record)
+            payload = encode_reconciliation(record)
+            state_payload = encode_snapshot(updated)
+            if (
+                decode_reconciliation(payload) != record
+                or decode_snapshot(state_payload) != updated
+            ):
+                raise StateError("invalid reconciliation encoding")
+            self._db.execute(
+                "INSERT INTO reconciliation_records(run_id, action_id, evidence_id, payload, "
+                "state_version) VALUES(?, ?, ?, ?, ?)",
+                (
+                    intent.key.run_id,
+                    intent.key.action_id,
+                    record.evidence_id,
+                    payload,
+                    updated.version,
+                ),
+            )
+            result = self._db.execute(
+                "UPDATE state_snapshots SET version = ?, payload = ? "
+                "WHERE scope = ? AND version = ?",
+                (updated.version, state_payload, scope_key(intent.scope), snapshot.version),
+            )
+            if result.rowcount != 1:
+                raise StateError("reconciliation state version conflict")
+            return updated
 
     def recover(self, scope: StateScope, observed_at: datetime) -> tuple[DispatchIntent, ...]:
         """Conservative restart recovery; requires exclusive trusted serial ownership."""
         with self._transaction():
             snapshot = self._load(scope)
-            rows = self._db.execute(
-                "SELECT run_id, action_id FROM action_records "
-                "WHERE scope = ? AND status IN ('PENDING','UNKNOWN') ORDER BY sequence",
-                (scope_key(scope),),
-            ).fetchall()
-            intents = []
-            for run, action in rows:
-                intent, status, terminal = self._stored_intent(ActionKey(run, action))
+            intents = self._unresolved(scope)
+            for intent in intents:
+                _, status, terminal = self._stored_intent(intent.key)
                 if intent.scope != scope or intent.expected_version != snapshot.version:
                     raise StateError("recovery state mismatch")
                 if status == ExecutionStatus.UNKNOWN.value:
@@ -293,14 +396,19 @@ class SQLiteStateStore:
                         "UPDATE action_records SET status = 'UNKNOWN', terminal = ?, "
                         "delta = ?, state_version = ? "
                         "WHERE run_id = ? AND action_id = ? AND status = 'PENDING'",
-                        (payload, encode_delta(delta), snapshot.version, run, action),
+                        (
+                            payload,
+                            encode_delta(delta),
+                            snapshot.version,
+                            intent.key.run_id,
+                            intent.key.action_id,
+                        ),
                     )
                     if result.rowcount != 1:
                         raise StateError("recovery record conflict")
                 else:
                     raise StateError("unexpected recovery status")
-                intents.append(intent)
-            return tuple(intents)
+            return intents
 
     def read_terminal(self, key: ActionKey) -> TerminalRecord | None:
         """Read an existing action's terminal evidence; pending returns None."""

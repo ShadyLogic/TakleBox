@@ -19,6 +19,7 @@ from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
     Fact,
+    ReconciliationRecord,
     RecordedFact,
     RecordedReference,
     StateDelta,
@@ -278,4 +279,33 @@ def decode_delta(text: str) -> StateDelta:
     return StateDelta(
         tuple(_fact(item) for item in _array(facts)),
         tuple(_reference(item) for item in _array(references)),
+    )
+
+
+def encode_reconciliation(record: ReconciliationRecord) -> str:
+    return _dump(
+        [
+            _scope_data(record.scope),
+            record.action_digest,
+            record.expected_version,
+            record.evidence_id,
+            record.reviewer_id,
+            record.reviewed_at.isoformat(),
+            _load(encode_terminal(record.terminal)),
+            _load(encode_delta(record.delta)),
+        ]
+    )
+
+
+def decode_reconciliation(text: str) -> ReconciliationRecord:
+    fields = _array(_load(text), 8)
+    return ReconciliationRecord(
+        _scope(fields[0]),
+        _text(fields[1]),
+        _integer(fields[2]),
+        _text(fields[3]),
+        _text(fields[4]),
+        datetime.fromisoformat(_text(fields[5])),
+        decode_terminal(_dump(fields[6])),
+        decode_delta(_dump(fields[7])),
     )
