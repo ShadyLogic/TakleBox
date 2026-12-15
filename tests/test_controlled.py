@@ -4,13 +4,16 @@ import asyncio
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from taklebox.core.approval import OperatorDecision
 from taklebox.core.budget import BudgetLimits, BudgetStop
 from taklebox.core.contracts import (
     Effect,
     EvidenceLevel,
+    ExecutionOutcome,
     ExecutionStatus,
     FailureKind,
     FinishReason,
@@ -25,7 +28,9 @@ from taklebox.core.contracts import (
     ToolProposal,
     ToolRef,
 )
+from taklebox.core.credentials import CredentialError, SecretRef, SecretScope
 from taklebox.core.engine import (
+    Approver,
     FixtureGrant,
     FixtureTarget,
     RunCancelled,
@@ -42,6 +47,7 @@ from taklebox.core.policy import (
     registry_digest,
 )
 from taklebox.core.registry import ToolRegistry
+from taklebox.core.secret_store import SecretValue
 from taklebox.core.state import (
     DispatchIntent,
     StateDelta,
@@ -50,6 +56,7 @@ from taklebox.core.state import (
     StateSnapshot,
     TerminalRecord,
 )
+from taklebox.secret_store import InMemorySecretStore
 from taklebox.sqlite_state import SQLiteStateStore
 
 SCHEMA = JsonObject(
@@ -686,3 +693,181 @@ class DurableControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
         self.assertEqual(terminal.outcome.cause, FailureKind.TIMEOUT)
         self.assertEqual(store.load(self.scope).version, 0)
+
+
+_MANAGED_SCHEMA = JsonObject(
+    '{"type":"object","properties":{"query":{"type":"string"},"token":{"type":"string"}},'
+    '"required":["query","token"]}'
+)
+_MANAGED_REF = ToolRef("alpha", "managed", _MANAGED_SCHEMA.digest())
+_MANAGED_REGISTRY = ToolRegistry.build((ToolDescriptor(_MANAGED_REF, _MANAGED_SCHEMA),))
+
+
+class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "managed.sqlite3"
+        self.state = SQLiteStateStore(self.path)
+        self.addCleanup(self.state.close)
+        self.scope = StateScope("agent", "alpha", "synthetic")
+        self.secret_scope = SecretScope("agent", _MANAGED_REF, "synthetic", "token")
+        self.value = SecretValue(f"synthetic-{uuid4().hex}")
+        self.reviews: list[EffectiveAction] = []
+        self.resolves: list[SecretRef] = []
+        self.fail_resolution = False
+        self.intents: list[DispatchIntent] = []
+        case = self
+
+        class ObservedStore(InMemorySecretStore):
+            def resolve(self, scope: SecretScope, reference: SecretRef) -> SecretValue:
+                case.resolves.append(reference)
+                (intent,) = case.state.unresolved(case.scope)
+                case.intents.append(intent)
+                case.assertEqual(len(case.reviews), 1)
+                case.assertEqual(intent.action_digest, case.reviews[0].digest())
+                if case.fail_resolution:
+                    raise CredentialError("synthetic resolver failure")
+                return super().resolve(scope, reference)
+
+        class EchoTransport(Transport):
+            async def call(
+                self, tool: ToolRef, arguments: JsonObject, context: OperationContext
+            ) -> RawToolResult:
+                self.calls.append(tool)
+                self.arguments.append(arguments)
+                case.assertEqual(arguments.to_mapping().get("token"), case.value.value)
+                return RawToolResult(context, False, structured=arguments)
+
+        self.secrets: InMemorySecretStore = ObservedStore()
+        self.reference = self.secrets.put(self.secret_scope, self.value)
+        self.transport = EchoTransport()
+        alias = _MANAGED_REGISTRY.entries[0].alias
+        self.proposal = ToolProposal("call-1", alias, proposal().arguments)
+        self.provider = Provider((self.proposal,))
+        selection = FixtureGrant(_MANAGED_REF, ("token",))
+        self.target = FixtureTarget("alpha", "synthetic", self.transport, (selection,))
+
+    def seed(self) -> None:
+        # Synthetic trusted application evidence, not an executor capture implementation.
+        initial = self.state.load(self.scope)
+        seed_scope = replace(SCOPE, run_id="seed", state_version="0")
+        action = EffectiveAction(
+            seed_scope,
+            "d" * 64,
+            "seed",
+            "seed",
+            REF,
+            "synthetic",
+            JsonObject(),
+            ActionEffect.READ_ONLY,
+        )
+        operation = OperationContext("seed", "seed", 100)
+        now = datetime.now(UTC)
+        intent = DispatchIntent.from_action(action, initial, operation, now)
+        self.state.begin(intent)
+        outcome = ExecutionOutcome(
+            operation, ExecutionStatus.SUCCESS, EvidenceLevel.APPLICATION, True
+        )
+        terminal = TerminalRecord(intent.key, outcome, now)
+        delta = StateDelta(references=(self.reference,))
+        self.state.commit(intent, terminal, delta)
+
+    async def approve(self, action: EffectiveAction) -> OperatorDecision:
+        self.reviews.append(action)
+        return OperatorDecision.APPROVE
+
+    async def execute(self, approver: Approver | None = None) -> None:
+        scope = replace(
+            SCOPE,
+            snapshot_digest=registry_digest(_MANAGED_REGISTRY),
+            state_version=str(self.state.load(self.scope).version),
+        )
+        grant = PolicyGrant(
+            _MANAGED_REF, "synthetic", ActionEffect.READ_ONLY, managed_fields=("token",)
+        )
+        policy = PolicySnapshot(scope, (grant,))
+        self.report = await run_controlled(
+            self.provider,
+            self.target,
+            lambda: (policy, _MANAGED_REGISTRY),
+            "lookup",
+            context(),
+            input_bound=fixture_input_bound,
+            approve=self.approve if approver is None else approver,
+            state_store=self.state,
+            secret_store=self.secrets,
+        )
+
+    async def test_committed_reference_resolves_after_durable_intent(self) -> None:
+        self.seed()
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.COMPLETE)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(self.resolves, [self.reference])
+        self.assertEqual(self.transport.calls, [_MANAGED_REF])
+        self.assertEqual(self.reviews[0].arguments, self.proposal.arguments)
+        self.assertEqual(self.reviews[0].secret_references, (self.reference,))
+        self.assertNotIn("token", self.provider.requests[0].tools[0].schema.text)
+        self.assertNotIn(self.value.value, repr(self.provider.requests))
+        self.assertNotIn(self.value.value, repr(self.report))
+        self.assertNotIn(self.value.value, repr(self.reviews))
+        self.assertNotIn(self.value.value.encode(), self.path.read_bytes())
+        self.assertNotIn(self.value.value, self.provider.requests[1].messages[-1].text)
+        self.assertEqual(self.state.load(self.scope).version, 1)
+        terminal = self.state.read_terminal(self.intents[0].key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.evidence, EvidenceLevel.PROTOCOL)
+
+    async def test_orphan_reference_not_exposed_or_resolved(self) -> None:
+        await self.execute()
+        self.assertEqual(self.provider.requests[0].tools, ())
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.resolves, [])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(self.reviews, [])
+
+    async def test_model_override_denied_before_review(self) -> None:
+        self.seed()
+        arguments = JsonObject('{"query":"sample","token":"model-supplied"}')
+        self.provider = Provider((replace(self.proposal, arguments=arguments),))
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.INVALID)
+        self.assertEqual(self.reviews, [])
+        self.assertEqual(self.resolves, [])
+        self.assertEqual(self.transport.calls, [])
+
+    async def test_rotation_during_review_prevents_resolution(self) -> None:
+        self.seed()
+
+        async def rotate(action: EffectiveAction) -> OperatorDecision:
+            self.reviews.append(action)
+            self.secrets.rotate(self.secret_scope, self.reference, self.value)
+            return OperatorDecision.APPROVE
+
+        await self.execute(rotate)
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.resolves, [])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(self.state.unresolved(self.scope), ())
+
+    async def test_stale_store_reference_not_exposed(self) -> None:
+        self.seed()
+        self.secrets.rotate(self.secret_scope, self.reference, self.value)
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(self.reviews, [])
+        self.assertEqual(self.resolves, [])
+
+    async def test_resolution_failure_records_local_refusal(self) -> None:
+        self.seed()
+        self.fail_resolution = True
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.resolves, [self.reference])
+        self.assertEqual(self.transport.calls, [])
+        terminal = self.state.read_terminal(self.intents[0].key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.status, ExecutionStatus.DENIED)
+        self.assertEqual(self.state.unresolved(self.scope), ())
