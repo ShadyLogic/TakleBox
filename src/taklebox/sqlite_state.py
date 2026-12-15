@@ -237,7 +237,6 @@ class SQLiteStateStore:
         with self._transaction():
             return self._load(scope)
 
-
     def start_ledger_run(self, event: LedgerEvent) -> StateSnapshot:
         """Capture current scoped baseline and first event in one transaction."""
         with self._transaction():
