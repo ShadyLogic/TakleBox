@@ -32,7 +32,7 @@ from taklebox.core.state import (
     StateStore,
     TerminalRecord,
 )
-from taklebox.sqlite_state import _SCHEMA_V1, SQLiteStateStore
+from taklebox.sqlite_state import SQLITE_SCHEMA_VERSION, _SCHEMA_V1, SQLiteStateStore
 
 SCOPE = StateScope("agent", "alpha", "target")
 REF = ToolRef("alpha", "capture", "a" * 64)
@@ -187,7 +187,7 @@ class SQLiteStateTests(unittest.TestCase):
         self.assertEqual(self.store.unresolved(SCOPE), ())
         self.store.close()
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("PRAGMA user_version = 3")
+            db.execute("PRAGMA user_version = 4")
         with self.assertRaises(StateError):
             SQLiteStateStore(self.path)
         invalid = self.path.with_name("invalid.sqlite3")
@@ -453,6 +453,8 @@ os._exit(0)
         self.store.close()
         # Reconstruct the exact legacy schema with its original pending row.
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TABLE ledger_events")
+            db.execute("DROP TABLE ledger_runs")
             db.execute("DROP TABLE reconciliation_records")
             db.execute("DROP INDEX one_pending_per_scope")
             db.execute(_SCHEMA_V1["one_unresolved_per_scope"])
@@ -464,4 +466,133 @@ os._exit(0)
             self.assertEqual(reopened.reconcile(self._review(intent)).version, 1)
             self.assertEqual(reopened.unresolved(SCOPE), ())
         with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_runs").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_events").fetchone(), (0,))
+
+
+    def test_schema_v2_migration_preserves_exact_legacy_rows(self) -> None:
+        intent = _intent(self.store.load(SCOPE))
+        unknown = self._unknown(intent)
+        review = self._review(intent)
+        updated = self.store.reconcile(review)
+        committed = _intent(updated, "committed", "committed")
+        self.store.begin(committed)
+        terminal = _success(committed)
+        updated = self.store.commit(committed, terminal, DELTA)
+        pending = _intent(updated, "pending", "pending")
+        self.store.begin(pending)
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TABLE ledger_events")
+            db.execute("DROP TABLE ledger_runs")
+            db.execute("PRAGMA user_version = 2")
+            before = (
+                db.execute("SELECT * FROM state_snapshots ORDER BY scope").fetchall(),
+                db.execute("SELECT * FROM action_records ORDER BY sequence").fetchall(),
+                db.execute("SELECT * FROM reconciliation_records ORDER BY run_id").fetchall(),
+            )
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.read_terminal(intent.key), unknown)
+            self.assertEqual(reopened.read_reconciliation(intent.key), review)
+            self.assertEqual(reopened.read_terminal(committed.key), terminal)
+            self.assertEqual(reopened.unresolved(SCOPE), (pending,))
+            with self.assertRaises(StateError):
+                reopened.begin(_intent(updated, "blocked", "blocked"))
+        with closing(sqlite3.connect(self.path)) as db:
+            after = (
+                db.execute("SELECT * FROM state_snapshots ORDER BY scope").fetchall(),
+                db.execute("SELECT * FROM action_records ORDER BY sequence").fetchall(),
+                db.execute("SELECT * FROM reconciliation_records ORDER BY run_id").fetchall(),
+            )
+            self.assertEqual(after, before)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_runs").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ledger_events").fetchone(), (0,))
+
+    def test_v3_migration_rollback_from_both_legacy_versions(self) -> None:
+        class FailingMigration(SQLiteStateStore):
+            def _validate_schema(self, version: int = SQLITE_SCHEMA_VERSION) -> None:
+                super()._validate_schema(version)
+                if version == SQLITE_SCHEMA_VERSION:
+                    raise StateError("synthetic migration validation failure")
+
+        for version in (1, 2):
+            with self.subTest(version=version):
+                path = self.path.with_name(f"legacy-{version}.sqlite3")
+                with closing(SQLiteStateStore(path)) as store:
+                    intent = _intent(store.load(SCOPE))
+                    store.begin(intent)
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("DROP TABLE ledger_events")
+                    db.execute("DROP TABLE ledger_runs")
+                    if version == 1:
+                        db.execute("DROP TABLE reconciliation_records")
+                        db.execute("DROP INDEX one_pending_per_scope")
+                        db.execute(_SCHEMA_V1["one_unresolved_per_scope"])
+                        db.execute("PRAGMA user_version = 1")
+                    else:
+                        db.execute("PRAGMA user_version = 2")
+                    before = db.execute(
+                        "SELECT name, sql FROM sqlite_master ORDER BY name"
+                    ).fetchall()
+                    rows = db.execute("SELECT * FROM action_records").fetchall()
+                with self.assertRaises(StateError):
+                    FailingMigration(path)
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (version,))
+                    self.assertEqual(
+                        db.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall(),
+                        before,
+                    )
+                    self.assertEqual(db.execute("SELECT * FROM action_records").fetchall(), rows)
+                with closing(SQLiteStateStore(path)) as reopened:
+                    self.assertEqual(reopened.unresolved(SCOPE), (intent,))
+
+    def test_malformed_legacy_schema_is_not_migrated(self) -> None:
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TABLE ledger_events")
+            db.execute("DROP TABLE ledger_runs")
+            db.execute("PRAGMA user_version = 2")
+            db.execute("CREATE TABLE unexpected (value TEXT)")
+        with self.assertRaises(StateError):
+            SQLiteStateStore(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(
+                db.execute(
+                    "SELECT name FROM sqlite_master WHERE name = 'ledger_runs'"
+                ).fetchall(),
+                [],
+            )
+
+    def test_fresh_v3_schema_enforces_foreign_key_and_sequence_bounds(self) -> None:
+        self.store.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys = ON")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    "INSERT INTO ledger_events VALUES (?, ?, ?, ?)",
+                    ("scope", "run", 1, "[]"),
+                )
+            db.execute("INSERT INTO ledger_runs VALUES (?, ?, ?, ?)", ("scope", "run", 0, "[]"))
+            for sequence in (0, 16385):
+                with self.subTest(sequence=sequence), self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(
+                        "INSERT INTO ledger_events VALUES (?, ?, ?, ?)",
+                        ("scope", "run", sequence, "[]"),
+                    )
+            db.execute("INSERT INTO ledger_events VALUES (?, ?, ?, ?)", ("scope", "run", 1, "[]"))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    "INSERT INTO ledger_events VALUES (?, ?, ?, ?)",
+                    ("scope", "run", 1, "[]"),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    "INSERT INTO ledger_runs VALUES (?, ?, ?, ?)",
+                    ("other", "run", 0, "[]"),
+                )
