@@ -1027,7 +1027,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                     raise StateError("synthetic capture commit failure")
                 return super().commit_ledger(intent, terminal, delta, invoked_at=invoked_at)
 
-        self.state = ObservedState(self.path)
+        self.state: SQLiteStateStore = ObservedState(self.path)
         self.addCleanup(self.state.close)
         self.journal_samples: list[bytes] = []
         self.sql_samples: list[str] = []
