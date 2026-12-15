@@ -16,6 +16,7 @@ from unittest.mock import patch
 from taklebox._export_codec import decode_export, encode_export
 from taklebox._ledger_codec import encode_event
 from taklebox._state_codec import encode_intent
+from taklebox.backup import BackupManifest, backup_database, restore_database
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionOutcome,
@@ -547,3 +548,129 @@ os._exit(0)
         self.assertEqual(report["historical_unknown_terminals"], 1)
         self.assertEqual(report["recovered_unknown"], 0)
         self.assertIsNone(report["events"][-2]["state_changed"])
+
+    def test_backup_restore_exact_evidence_and_source_preservation(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.recover_ledger(SCOPE, NOW + timedelta(seconds=2))
+        unknown = self.store.read_terminal(self.intent.key)
+        assert unknown is not None
+        review = self._review(unknown)
+        updated = self.store.reconcile_ledger(review)
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        report = replay_export(encoded).report
+        self.store.close()
+        original = self.path.read_bytes()
+        backup = self.path.with_name("backup.sqlite3")
+        restored = self.path.with_name("restored.sqlite3")
+        manifest = backup_database(self.path, backup)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(BackupManifest.decode(manifest.encode()), manifest)
+        backup_bytes = backup.read_bytes()
+        restore_database(backup, restored, manifest)
+        self.assertEqual(restored.read_bytes(), backup_bytes)
+        with closing(SQLiteStateStore(restored)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.read_terminal(self.intent.key), unknown)
+            self.assertEqual(reopened.read_reconciliation(self.intent.key), review)
+            self.assertEqual(reopened.unresolved(SCOPE), ())
+            restored_export = reopened.export_ledger_run(SCOPE, "run")
+            self.assertEqual(restored_export, encoded)
+            self.assertEqual(replay_export(restored_export).report, report)
+        self.assertEqual(backup.read_bytes(), backup_bytes)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_backup_restore_pending_intent_is_not_recovered_implicitly(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        self.store.close()
+        backup = self.path.with_name("backup.sqlite3")
+        restored = self.path.with_name("restored.sqlite3")
+        manifest = backup_database(self.path, backup)
+        restore_database(backup, restored, manifest)
+        with closing(SQLiteStateStore(restored)) as reopened:
+            self.assertEqual(reopened.unresolved(SCOPE), (self.intent,))
+            self.assertIsNone(reopened.read_terminal(self.intent.key))
+            self.assertEqual(reopened.export_ledger_run(SCOPE, "run"), encoded)
+            with self.assertRaises(StateError):
+                reopened.start_ledger_run(replace(START, run_id="new"))
+
+    def test_backup_restore_failures_never_publish_or_overwrite(self) -> None:
+        self.store.close()
+        original = self.path.read_bytes()
+        backup = self.path.with_name("backup.sqlite3")
+        restored = self.path.with_name("restored.sqlite3")
+        manifest = backup_database(self.path, backup)
+        before = backup.read_bytes()
+        for target in (self.path, backup):
+            with self.assertRaises(StateError):
+                backup_database(self.path, target)
+            with self.assertRaises(StateError):
+                restore_database(backup, target, manifest)
+        for invalid in (
+            replace(manifest, sha256="0" * 64),
+            replace(manifest, byte_count=manifest.byte_count - 1),
+        ):
+            with self.assertRaises(StateError):
+                restore_database(backup, restored, invalid)
+            self.assertFalse(restored.exists())
+        with patch("taklebox.backup.MAX_BACKUP_ROWS", 0):
+            with self.assertRaises(StateError):
+                restore_database(backup, restored, manifest)
+        self.assertFalse(restored.exists())
+        with patch("taklebox.backup._publish", side_effect=OSError("fixture")):
+            with self.assertRaises(StateError):
+                restore_database(backup, restored, manifest)
+        self.assertFalse(restored.exists())
+        sidecar = Path(str(restored) + "-wal")
+        sidecar.write_bytes(b"owned fixture")
+        with self.assertRaises(StateError):
+            restore_database(backup, restored, manifest)
+        self.assertEqual(sidecar.read_bytes(), b"owned fixture")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(backup.read_bytes(), before)
+        sidecar.unlink()
+        link = self.path.with_name("linked.sqlite3")
+        link.symlink_to(backup)
+        with self.assertRaises(StateError):
+            restore_database(link, restored, manifest)
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        backup.write_bytes(before[:-1])
+        with self.assertRaises(StateError):
+            restore_database(backup, restored, manifest)
+        self.assertFalse(restored.exists())
+        self.assertEqual(backup.read_bytes(), before[:-1])
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path, backup})
+        for invalid_text in (manifest.encode() + " ", "[]", "x" * 257):
+            with self.assertRaises(StateError):
+                BackupManifest.decode(invalid_text)
+
+    def test_backup_rejects_structurally_invalid_history_and_version(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.commit_ledger(self.intent, self._terminal(), DELTA, invoked_at=NOW)
+        self.store.close()
+        backup = self.path.with_name("backup.sqlite3")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE action_records SET delta = ?", ('[[["ready",false]],[]]',))
+        original = self.path.read_bytes()
+        with self.assertRaises(StateError):
+            backup_database(self.path, backup)
+        self.assertFalse(backup.exists())
+        self.assertEqual(self.path.read_bytes(), original)
+        invalid = self.path.read_bytes()
+        forged = BackupManifest(len(invalid), hashlib.sha256(invalid).hexdigest())
+        restored = self.path.with_name("restored.sqlite3")
+        with self.assertRaises(StateError):
+            restore_database(self.path, restored, forged)
+        self.assertFalse(restored.exists())
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA user_version = 99")
+        original = self.path.read_bytes()
+        with self.assertRaises(StateError):
+            backup_database(self.path, backup)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertFalse(backup.exists())
+        with patch("taklebox.backup.MAX_BACKUP_BYTES", 1):
+            with self.assertRaises(StateError):
+                backup_database(self.path, backup)
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path})
