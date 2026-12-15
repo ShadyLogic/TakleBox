@@ -11,6 +11,10 @@ A contributor may recommend MERGE WHEN GREEN after reviewing the exact head/base
 ## M0 promotion incident
 The dev ref disappeared after PR #5 was merged. It was restored at its exact pre-promotion SHA 638f5f2cbda31d2068b21844bfb64b708416466b. Automatic deletion was suspected but not independently established as the cause. The maintainer confirmed disabling automatic head-branch deletion. Verify dev remains present after future promotion. Never use destructive tests to check enforcement; review settings and observed checks safely. See docs/verification/m0-acceptance.md.
 
+## M3 promotion incident
+
+After PR #43, dev again disappeared. On 2026-12-15 the branch listing and direct 404 confirmed absence, despite repository metadata reporting automatic deletion disabled. Cause unknown. With explicit maintainer authorization, dev was recreated at its original accepted SHA 2bcdee6cefd57169f5db03bba1a3973001042cd0; main remained 7fa9b57ceafbf1c26152f5bc5a6725da1eb606b5 with identical tree. See [M3 acceptance](docs/verification/m3-acceptance.md). For each promotion, verify both refs immediately afterward; if dev is absent, stop, confirm the original accepted commit and content, obtain explicit authorization for create-only restoration, verify both refs and document the incident before next milestone. Never overwrite an existing dev or assume automatic deletion caused disappearance.
+
 ## Before a PR
 Read AGENTS.md, architecture, threat model and current milestone. Record design changes in a dated decision record; keep interfaces versioned. Limit patches to the approved scope. Review the entire diff, including dependencies, deleted files and docs links. Prefer locked reproducible dependencies, inexpensive isolated tests and one consolidated CI run per candidate. Inspect failed job logs before retrying. Never disable required checks, suppress security findings or silently skip tests.
 
