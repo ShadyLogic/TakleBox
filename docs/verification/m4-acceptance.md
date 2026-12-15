@@ -1,6 +1,6 @@
 # M4 acceptance report
 
-Date: 2026-12-15. Disposition: RECOMMENDED FOR ACCEPTANCE within the synthetic trusted serial fixture scope of [ADR 0005](../decisions/0005-ledger-context-replay.md). Implementation verification PASS. Maintainer decision, acceptance PR CI and separate main promotion pending. M5 NOT RUN. No authorization for real credentials, live services, host migration or deployment.
+Date: 2026-12-15. Disposition: ACCEPTED AND PROMOTED within the synthetic trusted serial fixture scope of [ADR 0005](../decisions/0005-ledger-context-replay.md). Implementation, maintainer acceptance and main promotion verified. M5 implementation NOT RUN. No authorization for real credentials, live services, host migration or deployment.
 
 ## Candidate and environment
 
@@ -21,8 +21,8 @@ Implementation baseline dev a92bff1ad0c6e4eb4dc4fe73613c5a635a3f87e2, identical 
 | Platform-enforced integration checks | BLOCKED | Existing approved E-M1-01 procedural exception; no claim of technical protection |
 | Full public-history exposure audit | NOT RUN | Separate repository exposure risk; not a claim of clean history or a new exception to R08-R11. Track remediation with maintainer before any real credential use or public release |
 | Live provider/tool execution, old matching binary, production migration | NOT RUN | Outside synthetic ADR 0005 scope; real Ollama complete-input accounting unsupported for ledger mode; no downgrade or live authorization |
-| Maintainer M4 acceptance | NOT RUN | This proposal requires maintainer approval and exact acceptance candidate and integrated CI |
-| Main-target promotion and integrated main | NOT RUN | Separate reviewed merge-commit PR after verified accepted dev; verify main CI/content and dev preservation |
+| Maintainer M4 acceptance | PASS | PR #62 maintainer merge, exact candidate and integrated CI PASS, zero file differences |
+| Main-target promotion and integrated main | PASS | PR #63 main-target CI and main push CI PASS, merge commit, identical accepted dev tree, dev preserved |
 
 ## Evidence trail
 
@@ -65,3 +65,9 @@ Earlier formatter and type errors were corrected before merge and exact correcte
 ## Acceptance and promotion procedure
 
 Review this evidence and residual limitations. Maintainer merge of this acceptance PR after both exact candidate jobs PASS constitutes scoped acceptance, subject to integrated push CI and zero candidate/integrated differences. Record exact acceptance receipt before opening main-target PR. Main promotion must use merge commit, not squash; verify main-target CI, candidate content identical to accepted dev, main push CI and both refs immediately afterward. Prior M0/M3 dev disappearance incidents require explicit create-only restoration authorization if dev is absent; never overwrite an existing dev. Record closure on dev, no standalone docs promotion. No M5 implementation before verified M4 closure.
+
+## Final acceptance and promotion receipt
+
+- PR #62 maintainer merge 2026-12-15 21:57:29 UTC. Candidate dbca7814f42491cfb762a91b257a0afd32f35aa1 [CI 49657089052](https://github.com/ShadyLogic/TakleBox/actions/runs/49657089052) PASS both jobs; accepted dev 280aa50e01603d4aba401e0df589cdd6b8a3dee6 [push CI 49657504936](https://github.com/ShadyLogic/TakleBox/actions/runs/49657504936) PASS both jobs, zero file differences.
+- PR #63 main-target [CI 49658034825](https://github.com/ShadyLogic/TakleBox/actions/runs/49658034825) PASS both jobs on accepted dev head; pre-merge candidate 99d81e9f6029caf8fb6a33273d5ad85319b213c8 had zero file differences from accepted dev. Merged 2026-12-15 22:06:43 UTC using merge commit ea6ce4b60ed0e2e56ae655d54d65edb1d00f1215, parents former main 7fa9b57ceafbf1c26152f5bc5a6725da1eb606b5 and accepted dev 280aa50e01603d4aba401e0df589cdd6b8a3dee6. [Main push CI 49659324775](https://github.com/ShadyLogic/TakleBox/actions/runs/49659324775) PASS both jobs. Main and accepted dev share exact tree 4b6a7256f5c356e32b549144b9638503a68410cd; zero file differences. Live refs rechecked, dev preserved, no branch incident.
+- Closure documentation and M5 design review grouped in a single docs-only PR; no M5 code or host work before exact integrated closure checks. E-M1-01 continues; full public-history exposure audit NOT RUN. No new exception or live authorization.
