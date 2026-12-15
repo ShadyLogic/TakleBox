@@ -57,10 +57,7 @@ async def account_request(
     """
     if not isinstance(request, InferenceRequest):
         raise AccountingError(AccountingStop.INVALID)
-    if (
-        type(request.token_budget) is not int
-        or not 1 <= request.token_budget <= MAX_OUTPUT_RESERVE
-    ):
+    if type(request.token_budget) is not int or not 1 <= request.token_budget <= MAX_OUTPUT_RESERVE:
         raise AccountingError(AccountingStop.INVALID)
     _check_deadline(request)
     if not isinstance(provider, AccountingProvider):
@@ -68,13 +65,11 @@ async def account_request(
     try:
         async with asyncio.timeout_at(request.context.deadline):
             evidence = await provider.account_input(request)
-        _check_deadline(request)
     except TimeoutError:
         raise AccountingError(AccountingStop.DEADLINE) from None
-    except AccountingError:
-        raise
     except Exception:
         raise AccountingError(AccountingStop.PROVIDER) from None
+    _check_deadline(request)
     if evidence is None:
         raise AccountingError(AccountingStop.UNSUPPORTED)
     if not isinstance(evidence, ProviderInputAccounting):
