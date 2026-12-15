@@ -19,7 +19,12 @@ from taklebox._state_codec import (
 )
 from taklebox.core.contracts import JsonValue
 from taklebox.core.ledger import MAX_EVENT_COUNT, MAX_EXPORT_BYTES
-from taklebox.core.run_evidence import EXPORT_VERSION, ActionEvidence, RunEvidence, validate_evidence
+from taklebox.core.run_evidence import (
+    EXPORT_VERSION,
+    ActionEvidence,
+    RunEvidence,
+    validate_evidence,
+)
 from taklebox.core.state import StateError
 
 
@@ -48,13 +53,19 @@ def _action_data(action: ActionEvidence) -> list[JsonValue]:
     intent = encode_intent(decode_intent(encode_intent(action.intent)))
     terminal = action.terminal
     reconciliation = action.reconciliation
-    return [
-        intent,
-        None if terminal is None else encode_terminal(decode_terminal(encode_terminal(terminal))),
-        None if action.delta is None else encode_delta(action.delta),
+    terminal_data = (
+        None if terminal is None else encode_terminal(decode_terminal(encode_terminal(terminal)))
+    )
+    review_data = (
         None
         if reconciliation is None
-        else encode_reconciliation(decode_reconciliation(encode_reconciliation(reconciliation))),
+        else encode_reconciliation(decode_reconciliation(encode_reconciliation(reconciliation)))
+    )
+    return [
+        intent,
+        terminal_data,
+        None if action.delta is None else encode_delta(action.delta),
+        review_data,
     ]
 
 

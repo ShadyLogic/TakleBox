@@ -124,7 +124,7 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
     reconciled: set[int] = set()
     evidence_ids: set[str] = set()
     calls: set[str] = set()
-    classified: set[int] = set()
+    classified: dict[int, LedgerEvent] = {}
     for event in evidence.events:
         attempt = event.attempt
         if attempt is None:
@@ -144,8 +144,11 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
                 raise StateError("duplicate exported call")
             calls.add(action.intent.call_id)
             dispatched[attempt] = action
+        elif event.kind == EventKind.INVOCATION_OBSERVED:
+            if event.observed_at < dispatched[attempt].intent.created_at:
+                raise StateError("invalid exported invocation time")
         elif event.kind == EventKind.RESULT_CLASSIFIED:
-            classified.add(attempt)
+            classified[attempt] = event
         elif event.kind in (EventKind.COMMITTED, EventKind.RECOVERED_UNKNOWN):
             action = dispatched[attempt]
             terminal = action.terminal
@@ -158,9 +161,9 @@ def validate_evidence(evidence: RunEvidence) -> StateSnapshot:
             ):
                 raise StateError("exported terminal mismatch")
             if event.kind == EventKind.COMMITTED:
-                if attempt not in classified:
-                    raise StateError("missing exported classification")
-                classified.remove(attempt)
+                classification = classified.pop(attempt, None)
+                if classification is None or classification.observed_at != terminal.observed_at:
+                    raise StateError("exported classification mismatch")
             snapshot = apply_terminal(snapshot, action.intent, terminal, delta)
             committed.add(attempt)
         elif event.kind == EventKind.RECONCILED:

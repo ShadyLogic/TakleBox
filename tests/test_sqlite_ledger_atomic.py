@@ -22,7 +22,13 @@ from taklebox.core.contracts import (
     OperationContext,
     ToolRef,
 )
-from taklebox.core.ledger import ActionBinding, EventKind, EventReason, LedgerEvent
+from taklebox.core.ledger import (
+    MAX_EXPORT_BYTES,
+    ActionBinding,
+    EventKind,
+    EventReason,
+    LedgerEvent,
+)
 from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
 from taklebox.core.run_evidence import validate_evidence
 from taklebox.core.state import (
@@ -426,3 +432,16 @@ os._exit(0)
             db.execute("DELETE FROM action_records")
         with self.assertRaises(StateError):
             self.store.export_ledger_run(SCOPE, "run")
+
+    def test_export_bounds_and_unsupported_version(self) -> None:
+        encoded = self.store.export_ledger_run(SCOPE, "run")
+        with self.assertRaises(StateError):
+            decode_export(encoded.replace("[1,", "[2,", 1))
+        with patch("taklebox._export_codec.MAX_EXPORT_BYTES", len(encoded) - 1):
+            with self.assertRaises(StateError):
+                decode_export(encoded)
+            with self.assertRaises(StateError):
+                self.store.export_ledger_run(SCOPE, "run")
+        with self.assertRaises(StateError):
+            decode_export("x" * (MAX_EXPORT_BYTES + 1))
+        self.assertEqual(self.store.query_ledger_events(SCOPE, "run"), self.prefix)

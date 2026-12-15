@@ -427,8 +427,9 @@ class SQLiteStateStore:
             baseline, history, size = self._ledger_history(scope, run_id)
             actions: list[ActionEvidence] = []
             rows = self._db.execute(
-                "SELECT action_id, scope, length(intent), coalesce(length(terminal), 0), "
-                "coalesce(length(delta), 0) FROM action_records WHERE run_id = ? "
+                "SELECT action_id, scope, length(CAST(intent AS BLOB)), "
+                "coalesce(length(CAST(terminal AS BLOB)), 0), "
+                "coalesce(length(CAST(delta AS BLOB)), 0) FROM action_records WHERE run_id = ? "
                 "ORDER BY sequence LIMIT ?",
                 (run_id, MAX_EVENT_COUNT + 1),
             )
@@ -447,7 +448,7 @@ class SQLiteStateStore:
                 ).fetchone()
                 delta = None if row[0] is None else decode_delta(row[0])
                 review = self._db.execute(
-                    "SELECT evidence_id, state_version, length(payload) "
+                    "SELECT evidence_id, state_version, length(CAST(payload AS BLOB)) "
                     "FROM reconciliation_records WHERE run_id = ? AND action_id = ?",
                     (run_id, action_id),
                 ).fetchone()
