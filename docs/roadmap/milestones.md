@@ -27,4 +27,4 @@ Status as of 2026-12-15: Phase 0 recorded; [M0 accepted and promoted](../verific
 - Initial implementation stays independent of ScopeWeaver. No production deployment or scheduling without approval.
 
 ## Next action
-M3 acceptance PR #42 and promotion PR #43 passed. Exact dev restored; verify restoration run and integrated closure documentation CI before starting M4 design (R08-R11). No live credentials or deployment.
+M3 acceptance PR #42 and promotion PR #43 passed. Exact dev restored and restoration CI passed; verify integrated closure documentation CI before starting M4 design (R08-R11). No live credentials or deployment.
