@@ -2,7 +2,7 @@
 
 TakleBox is a planned local-first, model-agnostic agentic harness for controlled execution of Model Context Protocol (MCP) tools. The language model proposes actions; the runtime validates, authorizes, executes and records them. Divebots is the first reference integration, not a core dependency.
 
-**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1 implementation and integrated verification complete; [M1 accepted and promoted](docs/verification/m1-acceptance.md); M2 design accepted; M2.1 shared validation merged and verified; M2.2 policy merged and verified; M2.3 approval merged and verified; M2.4 budget merged and verified; M2.5 controlled execution merged and verified; M2.6 negative security verification candidate in review. No live inference, tool execution, production security guarantees or deployment have been validated.
+**Status:** [M0 accepted and promoted](docs/verification/m0-acceptance.md); M1.1 bootstrap and M1.2 core contracts merged and verified; M1.3 configuration merged and verified; M1.4 Ollama adapter merged and verified; M1.5a registry merged and verified; M1.5b MCP transport merged and verified; M1.6 bounded fixture engine merged and verified; M1.7 CLI merged and verified; M1 implementation and integrated verification complete; [M1 accepted and promoted](docs/verification/m1-acceptance.md); M2 design accepted; M2.1 shared validation merged and verified; M2.2 policy merged and verified; M2.3 approval merged and verified; M2.4 budget merged and verified; M2.5 controlled execution merged and verified; M2.6 negative security verification merged and verified; [M2 acceptance proposed](docs/verification/m2-acceptance.md), maintainer decision and promotion pending. No live inference, tool execution, production security guarantees or deployment have been validated.
 
 ## Goals
 - Reuse the same runtime with unrelated MCP servers and different inference providers.
@@ -47,7 +47,8 @@ TakleBox is a planned local-first, model-agnostic agentic harness for controlled
 | [M2.3 approval](docs/verification/m2-approval.md) | Single-use run-local approval binding and expiry |
 | [M2.4 budgets](docs/verification/m2-budget.md) | Cumulative execution reservations, deadlines, rate and cancellation |
 | [M2.5 controlled execution](docs/verification/m2-controlled-execution.md) | Single synthetic dispatch path and integrated guards |
-| [M2.6 security verification](docs/verification/m2-security-matrix.md) | Negative security matrix and remaining acceptance gates |
+| [M2.6 security verification](docs/verification/m2-security-matrix.md) | Negative security matrix and exact integrated evidence |
+| [M2 acceptance](docs/verification/m2-acceptance.md) | Proposed scoped acceptance, residual limitations and promotion gates |
 
 ## Non-goals
 TakleBox is not an inference engine, MCP protocol implementation, model training platform, unrestricted shell agent, GUI, distributed orchestration system or replacement for ScopeWeaver. Do not imply authorization to access external systems merely because a tool is discoverable.
