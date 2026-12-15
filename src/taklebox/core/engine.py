@@ -27,6 +27,8 @@ from taklebox.core.contracts import (
     ToolRef,
 )
 from taklebox.core.credentials import CredentialError, ManagedProjection, SecretRef, SecretScope
+from taklebox.core.ledger import EventKind, EventReason
+from taklebox.core.ledger_run import LedgerCoverage, LedgerRun, LedgerStateStore
 from taklebox.core.policy import (
     ActionEffect,
     ActionScope,
@@ -104,6 +106,7 @@ class RunReport:
     dispatched: int
     final_text: str = field(default="", repr=False)
     budget: BudgetUsage | None = None
+    ledger_coverage: LedgerCoverage = LedgerCoverage.NON_LEDGER
 
 
 class RunCancelled(asyncio.CancelledError):
@@ -284,44 +287,82 @@ async def run_controlled(
     prepare_arguments: PrepareArguments | None = None,
     approval_ttl: float = 30,
     state_store: StateStore | None = None,
+    ledger_store: LedgerStateStore | None = None,
     secret_store: SecretStore | None = None,
     application_contracts: tuple[ApplicationContract, ...] = (),
 ) -> RunReport:
-    """Compose policy, approval, budget, state and scoped synthetic credentials."""
+    """Compose the same controlled path, with explicit opt-in durable ledger evidence."""
+    coverage = LedgerCoverage.NON_LEDGER
+    if ledger_store is not None:
+        coverage = LedgerCoverage.NOT_STARTED
+        if state_store is not None or not isinstance(ledger_store, LedgerStateStore):
+            return RunReport(StopReason.DENIED, (), 0, ledger_coverage=coverage)
+        state_store = ledger_store
     if (secret_store is not None or application_contracts) and state_store is None:
-        return RunReport(StopReason.DENIED, (), 0)
+        return RunReport(StopReason.DENIED, (), 0, ledger_coverage=coverage)
     if (
         not isinstance(application_contracts, tuple)
         or any(not isinstance(item, ApplicationContract) for item in application_contracts)
         or len({item.ref for item in application_contracts}) != len(application_contracts)
     ):
-        return RunReport(StopReason.DENIED, (), 0)
+        return RunReport(StopReason.DENIED, (), 0, ledger_coverage=coverage)
     contracts = {item.ref: item for item in application_contracts}
     loop = asyncio.get_running_loop()
     try:
         budget = RunBudget(context.deadline, limits, clock=loop.time)
     except BudgetError as error:
-        return RunReport(_budget_stop(error), (), 0)
+        return RunReport(_budget_stop(error), (), 0, ledger_coverage=coverage)
     book = ApprovalBook(context.run_id, approver_id, clock=loop.time)
     outcomes: list[ExecutionOutcome] = []
     dispatched = 0
     run_scope: StateScope | None = None
+    ledger_run: LedgerRun | None = None
+    invoked_at: datetime | None = None
     messages = [Message(Role.USER, objective)]
     seen: set[str] = set()
     selections = {entry.ref: entry.result_fields for entry in target.result_fields}
 
-    def report(stop: StopReason, text: str = "") -> RunReport:
+    def report(
+        stop: StopReason,
+        text: str = "",
+        *,
+        reason: EventReason | None = None,
+    ) -> RunReport:
         usage = budget.usage()
-        return RunReport(stop, tuple(outcomes), dispatched, text, usage)
+        durable = coverage
+        if ledger_run is not None:
+            if reason is None:
+                reason = {
+                    StopReason.COMPLETE: EventReason.COMPLETE,
+                    StopReason.LIMIT: EventReason.LIMIT,
+                    StopReason.DENIED: EventReason.POLICY,
+                    StopReason.REJECTED: EventReason.REJECTED,
+                    StopReason.INVALID: EventReason.INVALID,
+                    StopReason.PROVIDER: EventReason.PROVIDER,
+                    StopReason.TIMEOUT: EventReason.TIMEOUT,
+                    StopReason.UNCERTAIN: EventReason.UNCERTAIN,
+                    StopReason.CANCELLED: EventReason.CANCELLED,
+                }[stop]
+            durable = ledger_run.finish(reason)
+            if durable != LedgerCoverage.STOPPED:
+                if stop not in (StopReason.UNCERTAIN, StopReason.CANCELLED):
+                    stop = StopReason.DENIED
+                text = ""
+        return RunReport(stop, tuple(outcomes), dispatched, text, usage, durable)
 
-    def refusal(operation: OperationContext, status: ExecutionStatus) -> RunReport:
+    def refusal(
+        operation: OperationContext,
+        status: ExecutionStatus,
+        *,
+        reason: EventReason | None = None,
+    ) -> RunReport:
         outcomes.append(ExecutionOutcome(operation, status, EvidenceLevel.NONE, False))
         try:
             budget.record_error()
         except BudgetError:
             pass
         stop = StopReason.INVALID if status == ExecutionStatus.INVALID else StopReason.DENIED
-        return report(stop)
+        return report(stop, reason=reason)
 
     def charge_error() -> None:
         try:
@@ -357,7 +398,10 @@ async def run_controlled(
             return False
         try:
             terminal = TerminalRecord(intent.key, outcome, datetime.now(UTC))
-            state_store.commit(intent, terminal, delta)
+            if ledger_run is not None:
+                ledger_run.commit(intent, terminal, delta, invoked_at)
+            else:
+                state_store.commit(intent, terminal, delta)
             return True
         except Exception:
             # No retry: a failed commit may leave pending or already committed evidence.
@@ -381,12 +425,21 @@ async def run_controlled(
                         return report(StopReason.DENIED)
                     if run_scope is None:
                         # Only at new-run entry, never during an active dispatch.
-                        if state_store.recover(scope, datetime.now(UTC)):
+                        observed = datetime.now(UTC)
+                        blocked = (
+                            ledger_store.recover_ledger(scope, observed)
+                            if ledger_store is not None
+                            else state_store.recover(scope, observed)
+                        )
+                        if blocked:
                             return report(StopReason.DENIED)
                     run_scope = scope
                     snapshot = checked_state(scope, policy.scope.state_version)
                     if any(item.scope != scope for item in application_contracts):
                         return report(StopReason.DENIED)
+                    if ledger_store is not None and ledger_run is None:
+                        ledger_run = LedgerRun(ledger_store, scope, context.run_id)
+                        ledger_run.start(snapshot)
                 projected, bindings = _project_controlled(
                     policy, registry, target, snapshot, secret_store
                 )
@@ -414,31 +467,54 @@ async def run_controlled(
                     )
             except TimeoutError:
                 charge_error()
+                if ledger_run is not None:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.TIMEOUT)
                 return report(StopReason.TIMEOUT)
             except Exception:
                 charge_error()
+                if ledger_run is not None:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.PROVIDER)
                 return report(StopReason.PROVIDER)
             _check_cancellation()
-            budget.finish_inference(result.usage)
+            try:
+                budget.finish_inference(result.usage)
+            except BudgetError:
+                if ledger_run is not None:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.INVALID)
+                raise
             if result.context != inference:
                 charge_error()
+                if ledger_run is not None:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.MALFORMED)
                 return report(StopReason.PROVIDER)
             if result.finish == FinishReason.STOP:
                 budget.check_context(_size(result.text))
                 return report(StopReason.COMPLETE, result.text)
             if result.finish != FinishReason.TOOL_CALLS:
                 charge_error()
+                if ledger_run is not None:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.PROVIDER)
                 return report(StopReason.PROVIDER)
-            budget.record_proposals(len(result.proposals))
-            if len(result.proposals) != 1:
+            count = len(result.proposals)
+            if ledger_run is not None:
+                if count == 1:
+                    ledger_run.proposed(f"call:{turn}")
+                elif count > 1:
+                    ledger_run.batch_refused(count)
+                else:
+                    ledger_run.run_event(EventKind.PROVIDER_FAILED, EventReason.MALFORMED)
+            budget.record_proposals(count)
+            if count != 1:
                 charge_error()
                 return report(StopReason.LIMIT)
             proposal = result.proposals[0]
             pending = operation(f"call:{turn}", budget.deadline)
             tool = exposed.get(proposal.alias)
             if tool is None:
-                return refusal(pending, ExecutionStatus.DENIED)
-            if proposal.call_id in seen or not validate_arguments(proposal.arguments, tool.schema):
+                return refusal(pending, ExecutionStatus.DENIED, reason=EventReason.UNKNOWN_TOOL)
+            if proposal.call_id in seen:
+                return refusal(pending, ExecutionStatus.INVALID, reason=EventReason.DUPLICATE)
+            if not validate_arguments(proposal.arguments, tool.schema):
                 return refusal(pending, ExecutionStatus.INVALID)
             seen.add(proposal.call_id)
             descriptor = registry.resolve(tool.alias)
@@ -448,8 +524,19 @@ async def run_controlled(
                 if not validate_arguments(proposal.arguments, descriptor.effective_schema):
                     return refusal(pending, ExecutionStatus.INVALID)
             try:
+                # Retain provider IDs only in the in-memory conversation and duplicate check.
+                # Ledger-mode durable identity is owned by the runtime, not model output.
+                prepared = (
+                    replace(proposal, call_id=f"call:{turn}")
+                    if ledger_run is not None
+                    else proposal
+                )
                 action = policy.prepare(
-                    registry, proposal, target.destination, f"action:{turn}", store=secret_store
+                    registry,
+                    prepared,
+                    target.destination,
+                    f"action:{turn}",
+                    store=secret_store,
                 )
                 if set(action.secret_references) != set(expected_references):
                     return refusal(pending, ExecutionStatus.DENIED)
@@ -466,13 +553,24 @@ async def run_controlled(
                 schema = tool.schema if expected_references else descriptor.effective_schema
                 if not validate_arguments(action.arguments, schema):
                     return refusal(pending, ExecutionStatus.INVALID)
+                if ledger_run is not None:
+                    ledger_run.validated(action)
                 verdict = policy.evaluate(action, registry, store=secret_store)
                 if application is not None:
                     application.check_capture(policy, registry, secret_store)
             except ValueError:
                 return refusal(pending, ExecutionStatus.DENIED)
             if verdict.decision == Decision.DENY:
+                if ledger_run is not None:
+                    ledger_run.action_event(EventKind.POLICY_DENIED, reason=EventReason.POLICY)
                 return refusal(pending, ExecutionStatus.DENIED)
+            if ledger_run is not None:
+                kind = (
+                    EventKind.APPROVAL_REQUIRED
+                    if verdict.decision == Decision.APPROVAL_REQUIRED
+                    else EventKind.POLICY_ALLOWED
+                )
+                ledger_run.action_event(kind)
             assistant = Message(Role.ASSISTANT, result.text, (proposal,))
             budget.check_context(_context_size([*messages, assistant], projected))
             budget.check_dispatch()
@@ -480,7 +578,7 @@ async def run_controlled(
             approval_record: ApprovalRecord | None = None
             if verdict.decision == Decision.APPROVAL_REQUIRED:
                 if approve is None:
-                    return refusal(pending, ExecutionStatus.DENIED)
+                    return refusal(pending, ExecutionStatus.DENIED, reason=EventReason.APPROVAL)
                 review_deadline = min(budget.deadline, loop.time() + limits.request_timeout)
                 try:
                     async with asyncio.timeout_at(review_deadline):
@@ -501,7 +599,19 @@ async def run_controlled(
                     charge_error()
                     return report(StopReason.TIMEOUT)
                 except Exception:
-                    return refusal(pending, ExecutionStatus.DENIED)
+                    return refusal(pending, ExecutionStatus.DENIED, reason=EventReason.APPROVAL)
+                if ledger_run is not None:
+                    if approval_record.decision == OperatorDecision.DENY:
+                        ledger_run.action_event(
+                            EventKind.APPROVAL_DENIED,
+                            reason=EventReason.APPROVAL,
+                            reviewer_id=approval_record.approver_id,
+                        )
+                        return refusal(pending, ExecutionStatus.DENIED)
+                    ledger_run.action_event(
+                        EventKind.APPROVAL_GRANTED,
+                        reviewer_id=approval_record.approver_id,
+                    )
 
             # The trusted caller provides the current policy again after any await.
             # No await between freshness/approval checks and the transport invocation.
@@ -520,7 +630,14 @@ async def run_controlled(
             if verdict.decision == Decision.APPROVAL_REQUIRED:
                 approval = book.consume(action, fresh_policy, fresh_registry, store=secret_store)
                 if approval != ApprovalCheck.APPROVED:
-                    return refusal(pending, ExecutionStatus.DENIED)
+                    return refusal(pending, ExecutionStatus.DENIED, reason=EventReason.APPROVAL)
+                if ledger_run is not None:
+                    if approval_record is None:
+                        return refusal(pending, ExecutionStatus.DENIED)
+                    ledger_run.action_event(
+                        EventKind.APPROVAL_CONSUMED,
+                        reviewer_id=approval_record.approver_id,
+                    )
             deadline = budget.reserve_dispatch()
             call_context = operation(f"call:{turn}", deadline)
             intent: DispatchIntent | None = None
@@ -531,12 +648,16 @@ async def run_controlled(
                     intent = DispatchIntent.from_action(
                         action, snapshot, call_context, datetime.now(UTC), approval=approval_record
                     )
-                    state_store.begin(intent)
+                    if ledger_run is not None:
+                        ledger_run.begin(intent, action)
+                    else:
+                        state_store.begin(intent)
                 except Exception:
                     # No transport invocation, even if persistence had an ambiguous result.
                     return refusal(call_context, ExecutionStatus.DENIED)
             evidence = EvidenceLevel.NONE
             sent = False
+            invoked_at = None
             delta = StateDelta()
             known_values: tuple[SecretValue, ...] = ()
             try:
@@ -586,6 +707,8 @@ async def run_controlled(
                                 raise CredentialError("managed approval expired")
                             budget.check()
                         _check_cancellation()
+                        if ledger_run is not None:
+                            invoked_at = datetime.now(UTC)
                         sent = True
                         dispatched += 1
                         raw = await target.transport.call(action.ref, wire_arguments, call_context)

@@ -1,0 +1,280 @@
+"""Composed ledger execution through the existing controlled fixture path."""
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from taklebox.core.approval import OperatorDecision
+from taklebox.core.contracts import (
+    EvidenceLevel,
+    ExecutionStatus,
+    FinishReason,
+    InferenceRequest,
+    InferenceResult,
+    JsonObject,
+    OperationContext,
+    ProviderCapabilities,
+    RawToolResult,
+    ToolDescriptor,
+    ToolProposal,
+    ToolRef,
+)
+from taklebox.core.engine import (
+    FixtureTarget,
+    RunCancelled,
+    RunReport,
+    StopReason,
+    fixture_input_bound,
+    run_controlled,
+)
+from taklebox.core.ledger import EventKind, EventReason
+from taklebox.core.ledger_run import LedgerCoverage
+from taklebox.core.policy import (
+    ActionEffect,
+    ActionScope,
+    EffectiveAction,
+    PolicyGrant,
+    PolicySnapshot,
+    registry_digest,
+)
+from taklebox.core.registry import ToolRegistry
+from taklebox.core.state import StateError, StateScope
+from taklebox.sqlite_state import SQLiteStateStore
+
+SCHEMA = JsonObject('{"type":"object","properties":{},"additionalProperties":false}')
+REF = ToolRef("fixture", "read", SCHEMA.digest())
+REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
+ALIAS = REGISTRY.entries[0].alias
+SCOPE = StateScope("agent", "fixture", "target")
+PROPOSAL = ToolProposal("untrusted-call-canary", ALIAS, JsonObject())
+
+
+class Provider:
+    def __init__(self, proposals: tuple[ToolProposal, ...] = (PROPOSAL,)) -> None:
+        self.proposals = proposals
+        self.requests: list[InferenceRequest] = []
+
+    async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
+        return ProviderCapabilities(True)
+
+    async def generate(self, request: InferenceRequest) -> InferenceResult:
+        self.requests.append(request)
+        if len(self.requests) == 1 and self.proposals:
+            return InferenceResult(
+                request.context,
+                FinishReason.TOOL_CALLS,
+                proposals=self.proposals,
+            )
+        return InferenceResult(request.context, FinishReason.STOP, "untrusted-text-canary")
+
+
+class Transport:
+    def __init__(self, mode: str = "success") -> None:
+        self.mode = mode
+        self.calls = 0
+
+    async def connect(self, context: OperationContext) -> None:
+        pass
+
+    async def discover(self, context: OperationContext) -> tuple[ToolDescriptor, ...]:
+        return (REGISTRY.entries[0].descriptor,)
+
+    async def close(self, context: OperationContext) -> None:
+        pass
+
+    async def call(
+        self,
+        tool: ToolRef,
+        arguments: JsonObject,
+        context: OperationContext,
+    ) -> RawToolResult:
+        self.calls += 1
+        if self.mode == "cancel":
+            raise asyncio.CancelledError
+        if self.mode == "failure":
+            raise RuntimeError("untrusted-error-canary")
+        return RawToolResult(context, False, structured=JsonObject('{"value":"result-canary"}'))
+
+
+class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "ledger.sqlite3"
+        self.store = SQLiteStateStore(self.path)
+        self.addCleanup(self.store.close)
+
+    async def _run(
+        self,
+        provider: Provider,
+        transport: Transport,
+        *,
+        require_approval: bool = False,
+        decision: OperatorDecision = OperatorDecision.APPROVE,
+    ) -> RunReport:
+        scope = ActionScope(
+            "operator",
+            SCOPE.agent_id,
+            "run",
+            registry_digest(REGISTRY),
+            "cfg",
+            "pol",
+            "int",
+            str(self.store.load(SCOPE).version),
+        )
+        policy = PolicySnapshot(
+            scope,
+            (PolicyGrant(REF, SCOPE.destination, ActionEffect.READ_ONLY, not require_approval),),
+        )
+
+        async def approve(action: EffectiveAction) -> OperatorDecision:
+            return decision
+
+        return await run_controlled(
+            provider,
+            FixtureTarget(SCOPE.server_id, SCOPE.destination, transport),
+            lambda: (policy, REGISTRY),
+            "untrusted-objective-canary",
+            OperationContext("run", "fixture", asyncio.get_running_loop().time() + 5),
+            input_bound=fixture_input_bound,
+            approve=approve,
+            ledger_store=self.store,
+        )
+
+    async def test_success_approval_and_sanitized_ledger(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        report = await self._run(provider, transport, require_approval=True)
+        self.assertEqual(report.stop, StopReason.COMPLETE)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 1)
+        self.assertEqual(report.outcomes[0].evidence, EvidenceLevel.PROTOCOL)
+        self.assertEqual(len(provider.requests), 2)
+        history = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(
+            tuple(event.kind for event in history),
+            (
+                EventKind.RUN_STARTED,
+                EventKind.PROPOSED,
+                EventKind.VALIDATED,
+                EventKind.APPROVAL_REQUIRED,
+                EventKind.APPROVAL_GRANTED,
+                EventKind.APPROVAL_CONSUMED,
+                EventKind.DISPATCH_INTENT,
+                EventKind.INVOCATION_OBSERVED,
+                EventKind.RESULT_CLASSIFIED,
+                EventKind.COMMITTED,
+                EventKind.RUN_STOPPED,
+            ),
+        )
+        self.assertEqual(history[5].source_sequence, history[4].sequence)
+        self.assertEqual(history[-1].reason, EventReason.COMPLETE)
+        self.assertEqual(history[6].correlation_id, "call:1")
+        self.assertEqual(provider.requests[-1].messages[-1].tool_call_id, PROPOSAL.call_id)
+        self.assertNotIn(b"canary", self.path.read_bytes())
+        self.assertEqual(self.store.unresolved(SCOPE), ())
+
+    async def test_unknown_alias_refused(self) -> None:
+        provider = Provider((ToolProposal("remote-id", "unknown", JsonObject()),))
+        transport = Transport()
+        report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.REFUSED)
+        self.assertEqual(events[-2].reason, EventReason.UNKNOWN_TOOL)
+        self.assertIsNone(events[-2].binding)
+
+    async def test_denied_approval_never_dispatches(self) -> None:
+        transport = Transport()
+        report = await self._run(
+            Provider(),
+            transport,
+            require_approval=True,
+            decision=OperatorDecision.DENY,
+        )
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.APPROVAL_DENIED)
+        self.assertIsNotNone(events[-2].reviewer_id)
+
+    async def test_batch_refusal_is_bounded(self) -> None:
+        provider = Provider((PROPOSAL, ToolProposal("second", ALIAS, JsonObject())))
+        transport = Transport()
+        report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
+        self.assertEqual(events[1].batch_count, 2)
+        self.assertEqual(
+            tuple(event.kind for event in events[2:]),
+            (
+                EventKind.PROPOSED,
+                EventKind.REFUSED,
+                EventKind.PROPOSED,
+                EventKind.REFUSED,
+                EventKind.RUN_STOPPED,
+            ),
+        )
+
+    async def test_oversized_batch_retains_count_without_enumeration(self) -> None:
+        proposals = tuple(ToolProposal(f"remote-{i}", ALIAS, JsonObject()) for i in range(33))
+        transport = Transport()
+        report = await self._run(Provider(proposals), transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 0)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(len(events), 3)
+        self.assertEqual(events[1].kind, EventKind.BATCH_REFUSED)
+        self.assertEqual(events[1].batch_count, 33)
+
+    async def test_admission_failure_never_generates(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        with patch.object(self.store, "start_ledger_run", side_effect=StateError("fixture")):
+            report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.INCOMPLETE)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_intent_failure_never_invokes(self) -> None:
+        transport = Transport()
+        with patch.object(self.store, "begin_ledger", side_effect=StateError("fixture")):
+            report = await self._run(Provider(), transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.INCOMPLETE)
+        self.assertEqual(transport.calls, 0)
+
+    async def test_commit_failure_leaves_pending_and_never_publishes_result(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        with patch.object(self.store, "commit_ledger", side_effect=StateError("fixture")):
+            report = await self._run(provider, transport)
+        self.assertEqual(report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.INCOMPLETE)
+        self.assertEqual(report.outcomes[0].status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(transport.calls, 1)
+        self.assertEqual(len(provider.requests), 1)
+        self.assertEqual(len(self.store.unresolved(SCOPE)), 1)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-1].kind, EventKind.DISPATCH_INTENT)
+
+    async def test_cancellation_retains_unknown_and_propagates(self) -> None:
+        transport = Transport("cancel")
+        with self.assertRaises(RunCancelled) as caught:
+            await self._run(Provider(), transport)
+        self.assertEqual(caught.exception.report.stop, StopReason.CANCELLED)
+        self.assertEqual(caught.exception.report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(len(self.store.unresolved(SCOPE)), 1)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.COMMITTED)
+        self.assertEqual(events[-1].reason, EventReason.UNCERTAIN)
