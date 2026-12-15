@@ -1,6 +1,6 @@
 # M3.5b reviewed recorded-evidence reconciliation
 
-Date: 2026-12-15. Status: candidate, R09 partial; candidate CI NOT RUN.
+Date: 2026-12-15. Status: merged and verified via PR #40, R09 partial.
 
 Baseline 1e128e43fb23a7520633da59a832a1416d28917f, [CI 49610708711](https://github.com/ShadyLogic/TakleBox/actions/runs/49610708711) PASS, 163 tests/326 subtests. See [M3.5a receipt](m3-pending-recovery.md) and [ADR 0004](../decisions/0004-credentials-state.md).
 
@@ -10,12 +10,16 @@ StateStore.reconcile(record) atomically appends one linked reconciliation and up
 
 | Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Verified change | Atomic facts and review record, historical UNKNOWN unchanged, reopen and fresh action allowed | NOT RUN |
-| Negative evidence | Protocol-only, missing reviewer, reference injection, wrong digest/scope/version, stale observation denied | NOT RUN |
-| No effect and replay | Rejection leaves version unchanged; repeated review and evidence ID reuse blocked | NOT RUN |
-| Durability | Inject write failure, verify rollback; corrupt reconciliation cannot unblock scope | NOT RUN |
-| Compatibility | Exact v1 schema migration retains pending intent; unsupported schema refused | NOT RUN |
-| Engine | Reopened UNKNOWN blocks until explicit reconciliation; new run with no proposal completes without replay | NOT RUN |
-| Regression | Existing controlled, capture, recovery and SDK tests | NOT RUN |
+| Verified change | Atomic facts and review record, historical UNKNOWN unchanged, reopen and fresh action allowed | PASS |
+| Negative evidence | Protocol-only, missing reviewer, reference injection, wrong digest/scope/version, stale observation denied | PASS |
+| No effect and replay | Rejection leaves version unchanged; repeated review and evidence ID reuse blocked | PASS |
+| Durability | Inject write failure, verify rollback; corrupt reconciliation cannot unblock scope | PASS |
+| Compatibility | Exact v1 schema migration retains pending intent; unsupported schema refused | PASS |
+| Engine | Reopened UNKNOWN blocks until explicit reconciliation; new run with no proposal completes without replay | PASS |
+| Regression | Existing controlled, capture, recovery and SDK tests | PASS |
 
 Static scope and line-length review only; pinned Ruff and locked execution unavailable locally. Hosted Ubuntu Python 3.12/uv 0.10.0 locked CI required. M3.6 full negative security/durability matrix, missing-reference restart tests and acceptance remain pending. Detailed ADR/interface/execution-state/test-strategy status links to be synchronized in M3.6; this receipt defines the new port and migration contract.
+
+## Final M3.5b receipt
+
+PR #40 head 9ce17b836aba4eee2f219169a7026fc9e38cf69d [CI 49612059050](https://github.com/ShadyLogic/TakleBox/actions/runs/49612059050) PASS; integrated dev c2b173234dca06cdd38bd193b098e9cf8d33d3b5 [CI 49612974443](https://github.com/ShadyLogic/TakleBox/actions/runs/49612974443) PASS. Both jobs, zero file differences, 169 tests/330 subtests, strict mypy 44 files, Ruff and both audits PASS.

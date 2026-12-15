@@ -1,11 +1,17 @@
 """Composition tests for the single controlled synthetic execution path."""
 
 import asyncio
+import base64
+import io
+import json
+import logging
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
 from taklebox.core.application import ApplicationContract, ApplicationObservation
@@ -748,6 +754,7 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
         self.reviews: list[EffectiveAction] = []
         self.resolves: list[SecretRef] = []
         self.fail_resolution = False
+        self.rotate_on_resolve = False
         self.intents: list[DispatchIntent] = []
         case = self
 
@@ -759,8 +766,11 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
                 case.assertEqual(len(case.reviews), 1)
                 case.assertEqual(intent.action_digest, case.reviews[0].digest())
                 if case.fail_resolution:
-                    raise CredentialError("synthetic resolver failure")
-                return super().resolve(scope, reference)
+                    raise CredentialError(case.value.value)
+                value = super().resolve(scope, reference)
+                if case.rotate_on_resolve:
+                    self.rotate(scope, reference, value)
+                return value
 
         class EchoTransport(Transport):
             async def call(
@@ -892,10 +902,47 @@ class ManagedControlledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.reviews, [])
         self.assertEqual(self.resolves, [])
 
+    async def test_missing_secret_after_restart_and_replacement_denied(self) -> None:
+        self.seed()
+        self.state.close()
+        self.state = SQLiteStateStore(self.path)
+        self.addCleanup(self.state.close)
+        self.secrets = InMemorySecretStore()
+        self.assertTrue(self.state.load(self.scope).contains_references((self.reference,)))
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                if replacement:
+                    self.secrets.put(self.secret_scope, self.value)
+                self.provider = Provider((self.proposal,))
+                await self.execute()
+                self.assertEqual(self.report.stop, StopReason.DENIED)
+                self.assertEqual(self.provider.requests[0].tools, ())
+                self.assertEqual(self.report.dispatched, 0)
+                self.assertEqual(self.reviews, [])
+                self.assertEqual(self.transport.calls, [])
+                self.assertEqual(self.state.unresolved(self.scope), ())
+
+    async def test_rotation_during_resolution_denies_send(self) -> None:
+        self.seed()
+        self.rotate_on_resolve = True
+        await self.execute()
+        self.assertEqual(self.report.stop, StopReason.DENIED)
+        self.assertEqual(self.resolves, [self.reference])
+        self.assertEqual(self.transport.calls, [])
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        terminal = self.state.read_terminal(self.intents[0].key)
+        assert terminal is not None
+        self.assertEqual(terminal.outcome.status, ExecutionStatus.DENIED)
+        self.assertEqual(terminal.outcome.evidence, EvidenceLevel.NONE)
+
     async def test_resolution_failure_records_local_refusal(self) -> None:
         self.seed()
         self.fail_resolution = True
-        await self.execute()
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            await self.execute()
+        self.assertFalse(self.value.value in output.getvalue(), "resolver diagnostic leaked")
+        self.assertFalse(self.value.value in repr(self.report), "report leaked")
         self.assertEqual(self.report.stop, StopReason.DENIED)
         self.assertEqual(self.resolves, [self.reference])
         self.assertEqual(self.transport.calls, [])
@@ -924,6 +971,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
         self.value = SecretValue(f"synthetic-{uuid4().hex}")
         self.secrets = InMemorySecretStore()
         self.mode = "success"
+        self.echo: str | None = None
         self.reviews: list[EffectiveAction] = []
         self.capture_intents: list[DispatchIntent] = []
         self.fail_commit = False
@@ -947,6 +995,16 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
 
         self.state = ObservedState(self.path)
         self.addCleanup(self.state.close)
+        self.journal_samples: list[bytes] = []
+        self.sql_samples: list[str] = []
+
+        def observe_sql(statement: str) -> None:
+            self.sql_samples.append(statement)
+            journal = self.path.with_name(self.path.name + "-journal")
+            if journal.is_file():
+                self.journal_samples.append(journal.read_bytes())
+
+        self.state._db.set_trace_callback(observe_sql)
 
         class CaptureTransport(Transport):
             async def call(
@@ -969,7 +1027,9 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                     elif case.mode == "ambiguous":
                         del data["accepted"]
                     elif case.mode == "echo":
-                        data["label"] = case.value.value
+                        data["label"] = case.echo or case.value.value
+                    elif case.mode == "diagnostic":
+                        raise RuntimeError(case.value.value)
                     elif case.mode == "contradictory":
                         data["ready"] = False
                     return RawToolResult(context, False, structured=JsonObject.from_mapping(data))
@@ -1051,8 +1111,58 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
             application_contracts=(contract,),
         )
 
+    def assert_no_canary(self, output: str = "") -> None:
+        value = self.value.value
+        encoded = value.encode("utf-8")
+        forms = {
+            value,
+            json.dumps(value, ensure_ascii=True)[1:-1],
+            quote(value, safe=""),
+            quote_plus(value, safe=""),
+            base64.b64encode(encoded).decode("ascii"),
+            base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("="),
+            encoded.hex(),
+            encoded.hex().upper(),
+        }
+        surfaces = [
+            output,
+            repr(self.report),
+            self.report.final_text,
+            repr(self.reviews),
+            repr(self.state.load(self.scope)),
+            *self.sql_samples,
+        ]
+        for request in self.provider.requests:
+            surfaces.extend(tool.schema.text for tool in request.tools)
+            surfaces.extend(tool.description or "" for tool in request.tools)
+            for message in request.messages:
+                surfaces.append(message.text)
+                surfaces.extend(item.arguments.text for item in message.proposals)
+        artifacts = [*self.journal_samples]
+        artifacts.extend(path.read_bytes() for path in self.path.parent.glob("*.sqlite3*"))
+        # Do not include canary values or raw surfaces in assertion failure diagnostics.
+        for form in forms:
+            for surface in surfaces:
+                self.assertFalse(form in surface, "canary in public surface")
+            for artifact in artifacts:
+                self.assertFalse(form.encode("utf-8") in artifact, "canary in state artifact")
+
+    async def execute_with_diagnostic_scan(self) -> None:
+        output = io.StringIO()
+        handler = logging.StreamHandler(output)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        try:
+            with redirect_stdout(output), redirect_stderr(output):
+                await self.execute()
+        finally:
+            root.removeHandler(handler)
+            handler.close()
+        self.assert_no_canary(output.getvalue())
+
     async def test_capture_then_use_commits_before_projection_and_publication(self) -> None:
-        await self.execute()
+        await self.execute_with_diagnostic_scan()
+        self.assertTrue(self.journal_samples, "expected actual rollback journal samples")
         self.assertEqual(self.report.stop, StopReason.COMPLETE)
         self.assertEqual(self.report.dispatched, 2)
         self.assertEqual(self.transport.calls, [REF, _MANAGED_REF])
@@ -1095,6 +1205,24 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unsafe_capture_stops_unknown(self) -> None:
         await self.assert_unknown_capture("echo")
+        self.assert_no_canary()
+
+    async def test_encoded_capture_echo_stops_unknown(self) -> None:
+        self.echo = base64.b64encode(self.value.value.encode("utf-8")).decode("ascii")
+        await self.assert_unknown_capture("echo")
+        self.assert_no_canary()
+
+    async def test_raw_transport_exception_does_not_leak_or_retry(self) -> None:
+        self.mode = "diagnostic"
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        self.assertEqual(self.report.dispatched, 1)
+        self.assertEqual(self.report.outcomes[0].status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(len(self.provider.requests), 1)
+        self.assertEqual(self.state.load(self.scope).version, 0)
+        self.assertEqual(self.state.unresolved(self.scope), tuple(self.capture_intents))
+        with self.assertRaises(CredentialError):
+            self.secrets.current(self.secret_scope)
 
     async def test_contradictory_capture_stops_unknown(self) -> None:
         await self.assert_unknown_capture("contradictory")
@@ -1113,7 +1241,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_state_commit_leaves_orphan_without_publication(self) -> None:
         self.fail_commit = True
-        await self.execute()
+        await self.execute_with_diagnostic_scan()
         self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
         self.assertEqual(self.report.dispatched, 1)
         self.assertEqual(len(self.provider.requests), 1)
