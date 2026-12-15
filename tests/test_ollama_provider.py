@@ -21,6 +21,7 @@ from taklebox.core.contracts import (
     ToolProposal,
     ToolRef,
 )
+from taklebox.core.input_accounting import AccountingError, AccountingStop, account_request
 from taklebox.core.ports import InferenceProvider
 from taklebox.providers.ollama import OllamaProvider, ProviderFailure
 
@@ -232,6 +233,16 @@ class OllamaProviderTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ProviderFailure) as failure:
             await provider.capabilities(context(-1))
         self.assertEqual(failure.exception.kind, FailureKind.TIMEOUT)
+
+    async def test_unverified_accounting_never_sends_http(self) -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            self.fail("unsupported accounting must not send HTTP")
+
+        provider = OllamaProvider(CONFIG, transport=httpx.MockTransport(handler))
+        request = InferenceRequest(context(), (Message(Role.USER, "lookup"),), (TOOL,))
+        with self.assertRaises(AccountingError) as caught:
+            await account_request(provider, request)
+        self.assertEqual(caught.exception.reason, AccountingStop.UNSUPPORTED)
 
     def test_remote_endpoint_rejected(self) -> None:
         for endpoint in ("https://example.invalid", "http://127.0.0.1/path"):

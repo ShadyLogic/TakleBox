@@ -199,6 +199,21 @@ class InferenceRequest:
             raise ValueError("incomplete tool call/result history")
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderInputAccounting:
+    """Trusted adapter evidence for the exact request; None means unavailable.
+
+    The adapter owns current model/template capability discovery and complete
+    serialized-input accounting, not a claim made by the model. A configured
+    window alone does not establish effective capacity. Validated at the
+    accounting boundary before reserving tokens or generating.
+    """
+
+    tool_calling: bool
+    context_window: int | None
+    input_tokens: int | None
+
+
 class FinishReason(StrEnum):
     STOP = "stop"
     TOOL_CALLS = "tool_calls"
