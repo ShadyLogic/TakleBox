@@ -31,6 +31,7 @@ from taklebox.core.contracts import (
     JsonValue,
     OperationContext,
     ProviderCapabilities,
+    ProviderInputAccounting,
     RawToolResult,
     TokenUsage,
     ToolDescriptor,
@@ -44,6 +45,7 @@ from taklebox.core.engine import (
     FixtureTarget,
     RunCancelled,
     StopReason,
+    _context_size,
     fixture_input_bound,
     run_controlled,
 )
@@ -94,6 +96,11 @@ class Provider:
 
     async def capabilities(self, context: OperationContext) -> ProviderCapabilities:
         return ProviderCapabilities(True)
+
+    async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting:
+        # Synthetic serializer plus fixed framing/output-option overhead; not a real tokenizer.
+        size = _context_size(list(request.messages), request.tools) + len(request.options.text)
+        return ProviderInputAccounting(True, 1048576, fixture_input_bound(size))
 
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         self.requests.append(request)
