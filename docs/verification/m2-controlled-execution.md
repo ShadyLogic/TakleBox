@@ -1,6 +1,6 @@
 # M2.5 controlled synthetic execution
 
-Status: candidate. R03-R06 composition; exact candidate and integration CI NOT RUN at authoring.
+Status: merged and verified via PR #24. R03-R06 composition; exact final candidate and integrated CI PASS.
 
 Baseline PR #23 initial head 637ae15e9ba350602c96ca6c1bdb12b2c87e3519 failed [CI 49408331635](https://github.com/ShadyLogic/TakleBox/actions/runs/49408331635) solely on Ruff B008; 90 tests and 197 subtests passed. Corrected head a2b005119f8f71ca7ae886c9dcd8545d5a56b3c4 passed [CI 49408880157](https://github.com/ShadyLogic/TakleBox/actions/runs/49408880157); integrated dev 9c35f6418f48ee914bb2dde41d3a15fcd7367237 passed [CI 49409027329](https://github.com/ShadyLogic/TakleBox/actions/runs/49409027329). Both jobs passed and zero file differences from corrected candidate.
 
@@ -14,13 +14,13 @@ Before inference reserve output and a caller-provided conservative input bound; 
 
 ## Verification
 
-| Gate | Expected evidence | Status at authoring |
+| Gate | Expected evidence | Status |
 | --- | --- | --- |
-| Composition | M1 demo and SDK fixture use one controlled path | NOT RUN |
-| Policy and approval | Absent/denied approval, destructive effect, wrong destination and stale context block dispatch; explicit synthetic approval permits exact prepared action | NOT RUN |
-| Validation and budget | Post-preparation invalid schema, missing bound, invalid usage and dispatch limit fail closed | NOT RUN |
-| Timeout/cancellation | Approval timeout/cancel prevents dispatch; in-flight cancel propagates with UNKNOWN | NOT RUN |
-| Wire regression | Actual loopback MCP fixture observes zero calls without approval and exactly one admitted call | NOT RUN |
-| Regression | Both locked CI jobs, all existing tests and wheel demo | NOT RUN |
+| Composition | M1 demo and SDK fixture use one controlled path | PASS |
+| Policy and approval | Absent/denied approval, destructive effect, wrong destination and stale context block dispatch; explicit synthetic approval permits exact prepared action | PASS |
+| Validation and budget | Post-preparation invalid schema, missing bound, invalid usage and dispatch limit fail closed | PASS |
+| Timeout/cancellation | Approval timeout/cancel prevents dispatch; in-flight cancel propagates with UNKNOWN | PASS |
+| Wire regression | Actual loopback MCP fixture observes zero calls without approval and exactly one admitted call | PASS |
+| Regression | Both locked CI jobs, all existing tests and wheel demo | PASS |
 
-Use existing GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0 and committed lock. No dependencies, workflows or settings changes. Next M2.6 negative security matrix, boundary review and acceptance report; M2 is not yet accepted or promoted.
+Use existing GitHub-hosted Ubuntu, Python 3.12, uv 0.10.0 and committed lock. No dependencies, workflows or settings changes. Final PR #24 head eaa0764bd3772bfa5761e16bd9f7a71d85e9fca6 [CI 49410286028](https://github.com/ShadyLogic/TakleBox/actions/runs/49410286028) PASS; integrated dev 60dae01b62c5c6b21649f55c474723d2d4167ac1 [CI 49410405351](https://github.com/ShadyLogic/TakleBox/actions/runs/49410405351) PASS. Both jobs succeeded, zero file differences. Integrated package logs: 100 tests, 204 subtests, 30 source files checked by strict mypy, Ruff lint and format, both dependency audits (no known vulnerabilities), and clean wheel verification PASS. Next M2.6 negative security matrix and boundary review; M2 acceptance and promotion remain pending.
