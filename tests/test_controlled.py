@@ -363,7 +363,9 @@ class ControlledTests(unittest.IsolatedAsyncioTestCase):
         scope = replace(SCOPE, snapshot_digest=registry_digest(registry))
         read = replace(self.grant, effect=ActionEffect.READ_ONLY, allow_without_approval=True)
         policy = PolicySnapshot(scope, (read,))
-        forbidden = ToolProposal("call-2", registry.project((other,))[0].alias, proposal().arguments)
+        forbidden = ToolProposal(
+            "call-2", registry.project((other,))[0].alias, proposal().arguments
+        )
 
         class InjectingTransport(Transport):
             async def call(
