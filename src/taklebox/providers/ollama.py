@@ -18,6 +18,7 @@ from taklebox.core.contracts import (
     OperationContext,
     ProjectedTool,
     ProviderCapabilities,
+    ProviderInputAccounting,
     Role,
     TokenUsage,
     ToolProposal,
@@ -202,6 +203,11 @@ class OllamaProvider:
             raise ProviderFailure(FailureKind.TRANSPORT) from None
         except (ValueError, TypeError):
             raise ProviderFailure(FailureKind.MALFORMED) from None
+
+    async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting | None:
+        """No verified tokenizer/template bound or effective window in this adapter yet."""
+        self._check_deadline(request.context)
+        return None
 
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         context = request.context
