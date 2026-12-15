@@ -1,6 +1,6 @@
 # M2 acceptance report
 
-Date: 2026-12-15. Disposition: PROPOSED, pending maintainer review and approval. Implementation evidence PASS within the synthetic scope of [ADR 0003](../decisions/0003-controlled-execution.md). Acceptance PR CI, acceptance integration and promotion NOT RUN at authoring. M3 NOT RUN. This is not authorization for live execution or deployment.
+Date: 2026-12-15. Disposition: ACCEPTED AND PROMOTED on 2026-12-15. Implementation, acceptance and promotion evidence PASS within the synthetic scope of [ADR 0003](../decisions/0003-controlled-execution.md). M3 NOT RUN. This is not authorization for live execution or deployment.
 
 ## Candidate and environment
 
@@ -18,8 +18,8 @@ Implementation baseline dev f20413faa3192d7fcdda04f11f94dfd4136dafe7, identical 
 | Negative security verification | PASS within M2 | M2.6 malicious selected data and metadata, cross-server denial, advisory effect spoofing, nine stale review variants, duplicate/rate termination, in-flight timeout UNKNOWN/no retry |
 | R20 regression and locked installation | PASS within scope | Both existing jobs, 105 tests/215 subtests, strict mypy 30 files, Ruff lint and formatting, both audits with no known vulnerabilities, clean wheel verification |
 | Platform-enforced integration checks | BLOCKED | E-M1-01 previously approved; procedural controls continue, not technical enforcement |
-| Maintainer M2 acceptance | NOT RUN | Review and merge of this acceptance PR after its exact CI passes |
-| Acceptance integrated dev push and promotion | NOT RUN | Exact integration and main-target PR CI, maintainer merge commit, exact main push, unchanged dev verification |
+| Maintainer M2 acceptance | PASS | PR #26 merged after both exact candidate jobs passed; see final receipt |
+| Acceptance integrated dev push and promotion | PASS | Exact integration and main-target PR CI, maintainer merge commit, exact main push, unchanged dev verification; see final receipt |
 
 ## Evidence trail
 
@@ -47,6 +47,15 @@ All listed integrated runs PASS per individual receipts. See [validation](m2-val
 
 The private GitHub Free repository has no rulesets per maintainer. Platform enforcement remains BLOCKED. [Previously approved exception](m1-acceptance.md) substitutes exact-candidate reviewed PRs and both CI jobs, integrated push checks, no direct/force pushes, dev preservation and reviewed merge-commit promotion. Anyone with sufficient write access can bypass these procedures. Owner: maintainer with contributor assistance. Revisit if plan, access, deployment exposure or governance changes and before production deployment. No settings, visibility or billing changes proposed. No new exception proposed for the scoped synthetic implementation.
 
-## Maintainer decision and closure
+## Final acceptance and promotion receipt (2026-12-15)
 
-Recommend accepting M2 within ADR 0003 scope, not authorizing live execution. Review this report and the documentation-only diff; verify both CI jobs on the exact acceptance candidate and resolve review threads. Maintainer merge signifies approval of this scoped milestone. Verify integrated dev push CI and zero file differences from candidate. Open dev-to-main promotion only after those gates, verify exact main-target candidate CI, maintainer merge using merge commit (not squash), verify main push CI, equal accepted file contents and unchanged dev. Record actual closure receipt before M3 implementation. If a gate fails, inspect logs and fix or revert via reviewed PR; never bypass checks or force-push. Until then M2 is not promoted.
+Maintainer accepted scoped M2 by merging PR #26 at 15:37:58 UTC and promoted it via PR #27 at 15:41:13 UTC. E-M1-01 continues; platform enforcement remains BLOCKED. No repository settings changed.
+
+| Stage | Exact head / integrated SHA | CI run | Status |
+| --- | --- | --- | --- |
+| Acceptance PR #26 | 36d351259c349863187e3af4c1f4ac24ae282a0f | [49578182224](https://github.com/ShadyLogic/TakleBox/actions/runs/49578182224) | PASS |
+| Accepted dev push | 026924da60206b4472d218e143dc38fda9014b0e | [49578452804](https://github.com/ShadyLogic/TakleBox/actions/runs/49578452804) | PASS |
+| Main-target promotion PR #27 | 026924da60206b4472d218e143dc38fda9014b0e | [49578870601](https://github.com/ShadyLogic/TakleBox/actions/runs/49578870601) | PASS |
+| Promoted main push | b6fa521c286272645870a30289d4d61862ac0331 | [49579167590](https://github.com/ShadyLogic/TakleBox/actions/runs/49579167590) | PASS |
+
+Both sdk-spike and package-checks succeeded in all four runs. Final main package logs: 105 tests and 215 subtests in 7.60s; Ruff lint/format, strict mypy 30 files, locked install, both dependency audits (no known vulnerabilities) and clean wheel verification PASS. GitHub comparisons returned zero file differences between PR #26 head and accepted dev, between accepted dev and PR #27 merge candidate 5c63c9a536d12b972e300b003a65cc9438084e6e, and between accepted dev and promoted main. Accepted dev is an ancestor of promoted main; dev ref independently verified unchanged. Same locked environment and synthetic fixtures as implementation. No live checks, deployment or M3 implementation. M2 closed within ADR 0003 scope. Record this receipt on dev through a reviewed documentation PR; main retains its verified promotion snapshot until the next approved promotion. Next action is M3 design review. All residual limitations above remain.

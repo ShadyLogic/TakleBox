@@ -1,6 +1,6 @@
 # ADR 0003: M2 controlled execution
 
-Date: 2026-12-14. Status: accepted by maintainer merge of PR #19 on 2026-12-14; M2.1 merged and verified; M2.2 policy merged and verified; M2.3 approval merged and verified; M2.4 budget merged and verified; M2.5 controlled execution merged and verified; M2.6 negative security verification merged and verified; [M2 acceptance proposed](../verification/m2-acceptance.md), maintainer decision and promotion pending. M1 is accepted and promoted; see [receipt](../verification/m1-acceptance.md). This decision applies to synthetic execution only.
+Date: 2026-12-14. Status: accepted by maintainer merge of PR #19 on 2026-12-14; M2.1 merged and verified; M2.2 policy merged and verified; M2.3 approval merged and verified; M2.4 budget merged and verified; M2.5 controlled execution merged and verified; M2.6 negative security verification merged and verified; [M2 accepted and promoted](../verification/m2-acceptance.md) on 2026-12-15. M1 is accepted and promoted; see [receipt](../verification/m1-acceptance.md). This decision applies to synthetic execution only.
 
 ## Context and decision
 

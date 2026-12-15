@@ -1,11 +1,13 @@
-"""Single bounded synthetic execution path; no live authorization or credentials."""
+"""Single bounded synthetic execution path with optional state and scoped credentials."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 
-from taklebox.core.approval import ApprovalBook, ApprovalCheck, OperatorDecision
+from taklebox.core.application import ApplicationContract
+from taklebox.core.approval import ApprovalBook, ApprovalCheck, ApprovalRecord, OperatorDecision
 from taklebox.core.budget import BudgetError, BudgetLimits, BudgetStop, BudgetUsage, RunBudget
 from taklebox.core.contracts import (
     Effect,
@@ -24,6 +26,7 @@ from taklebox.core.contracts import (
     Role,
     ToolRef,
 )
+from taklebox.core.credentials import CredentialError, ManagedProjection, SecretRef, SecretScope
 from taklebox.core.policy import (
     ActionEffect,
     ActionScope,
@@ -36,6 +39,16 @@ from taklebox.core.policy import (
 )
 from taklebox.core.ports import InferenceProvider, ToolTransport
 from taklebox.core.registry import RegistryError, ToolRegistry
+from taklebox.core.secret_store import SecretStore, SecretValue
+from taklebox.core.state import (
+    DispatchIntent,
+    StateDelta,
+    StateError,
+    StateScope,
+    StateSnapshot,
+    StateStore,
+    TerminalRecord,
+)
 from taklebox.core.validation import validate_arguments
 
 
@@ -43,6 +56,7 @@ class StopReason(StrEnum):
     COMPLETE = "complete"
     LIMIT = "limit"
     DENIED = "denied"
+    REJECTED = "rejected"
     INVALID = "invalid"
     PROVIDER = "provider"
     TIMEOUT = "timeout"
@@ -172,6 +186,76 @@ def _render(raw: RawToolResult, fields: tuple[str, ...]) -> str:
     ).text
 
 
+def _project_controlled(
+    policy: PolicySnapshot,
+    registry: ToolRegistry,
+    target: FixtureTarget,
+    snapshot: StateSnapshot | None,
+    store: SecretStore | None,
+) -> tuple[tuple[ProjectedTool, ...], dict[str, tuple[SecretRef, ...]]]:
+    grants = {
+        grant.ref: grant
+        for grant in policy.grants
+        if grant.ref.server_id == target.server_id
+        and grant.destination == target.destination
+        and grant.effect != ActionEffect.DESTRUCTIVE
+        and (not grant.managed_fields or (snapshot is not None and store is not None))
+    }
+    tools: list[ProjectedTool] = []
+    bindings: dict[str, tuple[SecretRef, ...]] = {}
+    for tool in registry.project(tuple(grants)):
+        grant = grants[tool.ref]
+        if not grant.managed_fields:
+            tools.append(tool)
+            continue
+        if snapshot is None or store is None:
+            continue
+        try:
+            scopes = tuple(
+                SecretScope(policy.scope.agent_id, tool.ref, target.destination, name)
+                for name in grant.managed_fields
+            )
+            references = tuple(store.current(scope) for scope in scopes)
+            if not snapshot.contains_references(references):
+                continue
+            plan = ManagedProjection(
+                policy.scope.agent_id,
+                tool.ref,
+                target.destination,
+                registry.resolve(tool.alias).effective_schema,
+                grant.managed_fields,
+                references,
+            )
+            tools.append(plan.project(registry))
+            bindings[tool.alias] = references
+        except Exception:
+            # Unavailable or malformed bindings are never exposed.
+            continue
+    return tuple(tools), bindings
+
+
+def _resolve_arguments(
+    action: EffectiveAction, schema: JsonObject, store: SecretStore | None
+) -> JsonObject:
+    if not action.secret_references:
+        return action.arguments
+    if store is None:
+        raise CredentialError("credential store required")
+    data = action.arguments.to_mapping()
+    for reference in action.secret_references:
+        scope = reference.scope
+        if scope.field_name in data or store.current(scope) != reference:
+            raise CredentialError("invalid managed argument binding")
+        value = store.resolve(scope, reference)
+        if not isinstance(value, SecretValue):
+            raise CredentialError("invalid resolved value")
+        data[scope.field_name] = value.value
+    arguments = JsonObject.from_mapping(data)
+    if not validate_arguments(arguments, schema):
+        raise CredentialError("invalid resolved arguments")
+    return arguments
+
+
 def _check_cancellation() -> None:
     task = asyncio.current_task()
     if task is not None and task.cancelling():
@@ -199,8 +283,20 @@ async def run_controlled(
     approve: Approver | None = None,
     prepare_arguments: PrepareArguments | None = None,
     approval_ttl: float = 30,
+    state_store: StateStore | None = None,
+    secret_store: SecretStore | None = None,
+    application_contracts: tuple[ApplicationContract, ...] = (),
 ) -> RunReport:
-    """Compose policy, approval and resource guards for operator-owned fixtures only."""
+    """Compose policy, approval, budget, state and scoped synthetic credentials."""
+    if (secret_store is not None or application_contracts) and state_store is None:
+        return RunReport(StopReason.DENIED, (), 0)
+    if (
+        not isinstance(application_contracts, tuple)
+        or any(not isinstance(item, ApplicationContract) for item in application_contracts)
+        or len({item.ref for item in application_contracts}) != len(application_contracts)
+    ):
+        return RunReport(StopReason.DENIED, (), 0)
+    contracts = {item.ref: item for item in application_contracts}
     loop = asyncio.get_running_loop()
     try:
         budget = RunBudget(context.deadline, limits, clock=loop.time)
@@ -208,13 +304,15 @@ async def run_controlled(
         return RunReport(_budget_stop(error), (), 0)
     book = ApprovalBook(context.run_id, approver_id, clock=loop.time)
     outcomes: list[ExecutionOutcome] = []
+    dispatched = 0
+    run_scope: StateScope | None = None
     messages = [Message(Role.USER, objective)]
     seen: set[str] = set()
     selections = {entry.ref: entry.result_fields for entry in target.result_fields}
 
     def report(stop: StopReason, text: str = "") -> RunReport:
         usage = budget.usage()
-        return RunReport(stop, tuple(outcomes), usage.dispatches, text, usage)
+        return RunReport(stop, tuple(outcomes), dispatched, text, usage)
 
     def refusal(operation: OperationContext, status: ExecutionStatus) -> RunReport:
         outcomes.append(ExecutionOutcome(operation, status, EvidenceLevel.NONE, False))
@@ -234,6 +332,37 @@ async def run_controlled(
     def operation(label: str, deadline: float) -> OperationContext:
         return OperationContext(context.run_id, f"{context.correlation_id}:{label}", deadline)
 
+    def checked_state(scope: StateScope, version: str) -> StateSnapshot:
+        if state_store is None:
+            raise StateError("state store required")
+        snapshot = state_store.load(scope)
+        if (
+            snapshot.scope != scope
+            or str(snapshot.version) != version
+            or state_store.unresolved(scope)
+        ):
+            raise StateError("stale or unresolved state")
+        return snapshot
+
+    def persist(
+        intent: DispatchIntent | None,
+        outcome: ExecutionOutcome,
+        delta: StateDelta | None = None,
+    ) -> bool:
+        if delta is None:
+            delta = StateDelta()
+        if intent is None:
+            return delta.empty
+        if state_store is None:
+            return False
+        try:
+            terminal = TerminalRecord(intent.key, outcome, datetime.now(UTC))
+            state_store.commit(intent, terminal, delta)
+            return True
+        except Exception:
+            # No retry: a failed commit may leave pending or already committed evidence.
+            return False
+
     try:
         while True:
             _check_cancellation()
@@ -245,15 +374,23 @@ async def run_controlled(
                     or policy.scope.snapshot_digest != registry_digest(registry)
                 ):
                     return report(StopReason.DENIED)
-                refs = tuple(
-                    grant.ref
-                    for grant in policy.grants
-                    if grant.ref.server_id == target.server_id
-                    and grant.destination == target.destination
-                    and grant.effect != ActionEffect.DESTRUCTIVE
+                snapshot: StateSnapshot | None = None
+                if state_store is not None:
+                    scope = StateScope(policy.scope.agent_id, target.server_id, target.destination)
+                    if run_scope is not None and run_scope != scope:
+                        return report(StopReason.DENIED)
+                    if run_scope is None:
+                        # Only at new-run entry, never during an active dispatch.
+                        if state_store.recover(scope, datetime.now(UTC)):
+                            return report(StopReason.DENIED)
+                    run_scope = scope
+                    snapshot = checked_state(scope, policy.scope.state_version)
+                    if any(item.scope != scope for item in application_contracts):
+                        return report(StopReason.DENIED)
+                projected, bindings = _project_controlled(
+                    policy, registry, target, snapshot, secret_store
                 )
-                projected = registry.project(refs)
-            except (PolicyError, RegistryError):
+            except (PolicyError, RegistryError, StateError):
                 return report(StopReason.DENIED)
             exposed = {tool.alias: tool for tool in projected}
             size = _context_size(messages, projected)
@@ -305,19 +442,34 @@ async def run_controlled(
                 return refusal(pending, ExecutionStatus.INVALID)
             seen.add(proposal.call_id)
             descriptor = registry.resolve(tool.alias)
-            if not validate_arguments(proposal.arguments, descriptor.effective_schema):
-                return refusal(pending, ExecutionStatus.INVALID)
+            expected_references = bindings.get(tool.alias, ())
+            application = contracts.get(tool.ref)
+            if not expected_references:
+                if not validate_arguments(proposal.arguments, descriptor.effective_schema):
+                    return refusal(pending, ExecutionStatus.INVALID)
             try:
-                action = policy.prepare(registry, proposal, target.destination, f"action:{turn}")
+                action = policy.prepare(
+                    registry, proposal, target.destination, f"action:{turn}", store=secret_store
+                )
+                if set(action.secret_references) != set(expected_references):
+                    return refusal(pending, ExecutionStatus.DENIED)
+                if action.secret_references:
+                    if snapshot is None:
+                        return refusal(pending, ExecutionStatus.DENIED)
+                    if not snapshot.contains_references(action.secret_references):
+                        return refusal(pending, ExecutionStatus.DENIED)
                 if prepare_arguments is not None:
                     arguments = prepare_arguments(action)
                     if not isinstance(arguments, JsonObject):
                         return refusal(pending, ExecutionStatus.INVALID)
                     action = replace(action, arguments=arguments)
-                if not validate_arguments(action.arguments, descriptor.effective_schema):
+                schema = tool.schema if expected_references else descriptor.effective_schema
+                if not validate_arguments(action.arguments, schema):
                     return refusal(pending, ExecutionStatus.INVALID)
-                verdict = policy.evaluate(action, registry)
-            except (PolicyError, RegistryError):
+                verdict = policy.evaluate(action, registry, store=secret_store)
+                if application is not None:
+                    application.check_capture(policy, registry, secret_store)
+            except ValueError:
                 return refusal(pending, ExecutionStatus.DENIED)
             if verdict.decision == Decision.DENY:
                 return refusal(pending, ExecutionStatus.DENIED)
@@ -325,6 +477,7 @@ async def run_controlled(
             budget.check_context(_context_size([*messages, assistant], projected))
             budget.check_dispatch()
             _check_cancellation()
+            approval_record: ApprovalRecord | None = None
             if verdict.decision == Decision.APPROVAL_REQUIRED:
                 if approve is None:
                     return refusal(pending, ExecutionStatus.DENIED)
@@ -336,12 +489,13 @@ async def run_controlled(
                     if loop.time() >= review_deadline:
                         charge_error()
                         return report(StopReason.TIMEOUT)
-                    book.record_decision(
+                    approval_record = book.record_decision(
                         action,
                         policy,
                         registry,
                         decision,
                         ttl_seconds=approval_ttl,
+                        store=secret_store,
                     )
                 except TimeoutError:
                     charge_error()
@@ -352,40 +506,141 @@ async def run_controlled(
             # The trusted caller provides the current policy again after any await.
             # No await between freshness/approval checks and the transport invocation.
             fresh_policy, fresh_registry = current()
-            if fresh_policy.evaluate(action, fresh_registry) != verdict:
+            if fresh_policy.evaluate(action, fresh_registry, store=secret_store) != verdict:
                 return refusal(pending, ExecutionStatus.DENIED)
             if action.ref.server_id != target.server_id or action.destination != target.destination:
                 return refusal(pending, ExecutionStatus.DENIED)
+            if state_store is not None:
+                if snapshot is None:
+                    return refusal(pending, ExecutionStatus.DENIED)
+                if checked_state(snapshot.scope, action.scope.state_version) != snapshot:
+                    return refusal(pending, ExecutionStatus.DENIED)
             budget.check_dispatch()
             _check_cancellation()
             if verdict.decision == Decision.APPROVAL_REQUIRED:
-                if book.consume(action, fresh_policy, fresh_registry) != ApprovalCheck.APPROVED:
+                approval = book.consume(action, fresh_policy, fresh_registry, store=secret_store)
+                if approval != ApprovalCheck.APPROVED:
                     return refusal(pending, ExecutionStatus.DENIED)
             deadline = budget.reserve_dispatch()
             call_context = operation(f"call:{turn}", deadline)
+            intent: DispatchIntent | None = None
+            if state_store is not None:
+                if snapshot is None:
+                    return refusal(call_context, ExecutionStatus.DENIED)
+                try:
+                    intent = DispatchIntent.from_action(
+                        action, snapshot, call_context, datetime.now(UTC), approval=approval_record
+                    )
+                    state_store.begin(intent)
+                except Exception:
+                    # No transport invocation, even if persistence had an ambiguous result.
+                    return refusal(call_context, ExecutionStatus.DENIED)
             evidence = EvidenceLevel.NONE
+            sent = False
+            delta = StateDelta()
+            known_values: tuple[SecretValue, ...] = ()
             try:
                 async with asyncio.timeout_at(deadline):
-                    _check_cancellation()
-                    raw = await target.transport.call(action.ref, action.arguments, call_context)
+                    if state_store is not None:
+                        if intent is None or snapshot is None:
+                            raise StateError("dispatch intent required")
+                        if state_store.load(intent.scope) != snapshot:
+                            raise StateError("state changed after intent")
+                        if state_store.unresolved(intent.scope) != (intent,):
+                            raise StateError("dispatch intent no longer current")
+                        latest_policy, latest_registry = current()
+                        latest_verdict = latest_policy.evaluate(
+                            action, latest_registry, store=secret_store
+                        )
+                        if latest_verdict != verdict:
+                            raise StateError("policy changed after intent")
+                        if approval_record is not None:
+                            if loop.time() >= approval_record.expires_at:
+                                raise StateError("approval expired after intent")
+                        budget.check()
+                    wire_arguments = _resolve_arguments(
+                        action, descriptor.effective_schema, secret_store
+                    )
+                    try:
+                        if application is not None and application.capture is not None:
+                            resolved = wire_arguments.to_mapping()
+                            known_values = tuple(
+                                SecretValue(str(resolved[reference.scope.field_name]))
+                                for reference in action.secret_references
+                            )
+                            del resolved
+                        if action.secret_references:
+                            if state_store is None or intent is None or snapshot is None:
+                                raise StateError("managed dispatch intent required")
+                            if state_store.load(intent.scope) != snapshot:
+                                raise StateError("state changed during resolution")
+                            if state_store.unresolved(intent.scope) != (intent,):
+                                raise StateError("intent changed during resolution")
+                            final_policy, final_registry = current()
+                            final_verdict = final_policy.evaluate(
+                                action, final_registry, store=secret_store
+                            )
+                            if final_verdict != verdict or approval_record is None:
+                                raise CredentialError("managed authorization changed")
+                            if loop.time() >= approval_record.expires_at:
+                                raise CredentialError("managed approval expired")
+                            budget.check()
+                        _check_cancellation()
+                        sent = True
+                        dispatched += 1
+                        raw = await target.transport.call(action.ref, wire_arguments, call_context)
+                    finally:
+                        del wire_arguments
                 _check_cancellation()
                 if raw.context != call_context:
                     raise ValueError("invalid tool correlation")
                 evidence = EvidenceLevel.PROTOCOL
-                if raw.is_error:
-                    raise ValueError("unverified tool effect")
-                rendered = _render(raw, selections.get(action.ref, ()))
+                if application is not None:
+                    if snapshot is None or intent is None:
+                        raise StateError("application intent required")
+                    outcome, delta, selected = application.observe(
+                        action, call_context, raw, snapshot, secret_store, known_values=known_values
+                    )
+                    evidence = outcome.evidence
+                    rendered = JsonObject.from_mapping(
+                        {
+                            "status": outcome.status.value,
+                            "evidence": outcome.evidence.value,
+                            "state_changed": outcome.state_changed,
+                            "data": selected.to_mapping(),
+                        }
+                    ).text
+                else:
+                    if raw.is_error:
+                        raise ValueError("unverified tool effect")
+                    outcome = ExecutionOutcome(
+                        call_context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+                    )
+                    if secret_store is None:
+                        rendered = _render(raw, selections.get(action.ref, ()))
+                    else:
+                        rendered = JsonObject.from_mapping(
+                            {
+                                "status": "SUCCESS",
+                                "evidence": "PROTOCOL",
+                                "state_changed": None,
+                                "data": {},
+                            }
+                        ).text
+                del raw
+                known_values = ()
+                _check_cancellation()
                 budget.finish_dispatch(_size(rendered))
             except asyncio.CancelledError:
-                outcomes.append(
-                    ExecutionOutcome(
-                        call_context,
-                        ExecutionStatus.UNKNOWN,
-                        evidence,
-                        None,
-                        FailureKind.CANCELLED,
-                    )
+                outcome = ExecutionOutcome(
+                    call_context,
+                    ExecutionStatus.UNKNOWN if sent else ExecutionStatus.DENIED,
+                    evidence,
+                    None if sent else False,
+                    FailureKind.CANCELLED,
                 )
+                persist(intent, outcome)
+                outcomes.append(outcome)
                 raise
             except Exception as error:
                 charge_error()
@@ -393,18 +648,28 @@ async def run_controlled(
                 if isinstance(error, BudgetError) and error.reason == BudgetStop.DEADLINE:
                     timed_out = True
                 cause = FailureKind.TIMEOUT if timed_out else None
+                status = ExecutionStatus.UNKNOWN if sent else ExecutionStatus.DENIED
+                if not sent and timed_out:
+                    status = ExecutionStatus.TIMEOUT
+                outcome = ExecutionOutcome(
+                    call_context, status, evidence, None if sent else False, cause
+                )
+                committed = persist(intent, outcome)
+                outcomes.append(outcome)
+                if sent or not committed:
+                    return report(StopReason.UNCERTAIN)
+                return report(StopReason.TIMEOUT if timed_out else StopReason.DENIED)
+            if not persist(intent, outcome, delta):
+                charge_error()
                 outcomes.append(
-                    ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None, cause)
+                    ExecutionOutcome(call_context, ExecutionStatus.UNKNOWN, evidence, None)
                 )
                 return report(StopReason.UNCERTAIN)
-            outcomes.append(
-                ExecutionOutcome(
-                    call_context,
-                    ExecutionStatus.SUCCESS,
-                    EvidenceLevel.PROTOCOL,
-                    None,
-                )
-            )
+            outcomes.append(outcome)
+            _check_cancellation()
+            if outcome.status == ExecutionStatus.REJECTED:
+                charge_error()
+                return report(StopReason.REJECTED)
             budget.record_success()
             messages.append(assistant)
             messages.append(Message(Role.TOOL, rendered, tool_call_id=proposal.call_id))
