@@ -54,6 +54,7 @@ REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
 ALIAS = REGISTRY.entries[0].alias
 SCOPE = StateScope("agent", "fixture", "target")
 PROPOSAL = ToolProposal("untrusted-call-canary", ALIAS, JsonObject())
+_DEFAULT_LIMITS = BudgetLimits()
 
 
 class Provider:
@@ -130,7 +131,7 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         *,
         require_approval: bool = False,
         decision: OperatorDecision = OperatorDecision.APPROVE,
-        limits: BudgetLimits = BudgetLimits(),
+        limits: BudgetLimits = _DEFAULT_LIMITS,
     ) -> RunReport:
         scope = ActionScope(
             "operator",
@@ -375,6 +376,20 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         report = await self._run(provider, transport)
         self.assertEqual(report.stop, StopReason.LIMIT)
         self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.requests, [])
+        self.assertEqual(transport.calls, 0)
+
+    async def test_byte_overflow_precedes_accounting(self) -> None:
+        provider = Provider()
+        transport = Transport()
+        report = await self._run(
+            provider,
+            transport,
+            limits=BudgetLimits(max_context_bytes=1),
+        )
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.accounted, [])
         self.assertEqual(provider.requests, [])
         self.assertEqual(transport.calls, 0)
 

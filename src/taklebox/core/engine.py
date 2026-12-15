@@ -499,11 +499,12 @@ async def run_controlled(
                     fresh_policy != policy
                     or fresh_registry != registry
                     or checked_state(snapshot.scope, policy.scope.state_version) != snapshot
-                    or _project_controlled(
-                        fresh_policy, fresh_registry, target, snapshot, secret_store
-                    )
-                    != (projected, bindings)
                 ):
+                    return report(StopReason.DENIED, reason=EventReason.STALE)
+                fresh_projection = _project_controlled(
+                    fresh_policy, fresh_registry, target, snapshot, secret_store
+                )
+                if fresh_projection != (projected, bindings):
                     return report(StopReason.DENIED, reason=EventReason.STALE)
                 if loop.time() >= deadline:
                     return report(StopReason.TIMEOUT)
@@ -524,13 +525,20 @@ async def run_controlled(
                     output_tokens=limits.max_output_tokens,
                 )
                 inference = operation(f"inference:{turn}", deadline)
-                request = InferenceRequest(
-                    inference,
-                    tuple(messages),
-                    projected,
-                    token_budget=limits.max_output_tokens,
-                )
+                try:
+                    request = InferenceRequest(
+                        inference,
+                        tuple(messages),
+                        projected,
+                        token_budget=limits.max_output_tokens,
+                    )
+                except Exception:
+                    charge_error()
+                    return report(StopReason.PROVIDER)
             try:
+                _check_cancellation()
+                if loop.time() >= deadline:
+                    raise TimeoutError
                 async with asyncio.timeout_at(deadline):
                     result = await provider.generate(request)
                 if loop.time() >= deadline:
@@ -645,6 +653,8 @@ async def run_controlled(
                     else EventKind.POLICY_ALLOWED
                 )
                 ledger_run.action_event(kind)
+            if ledger_run is not None and len(result.text) > limits.max_context_bytes:
+                return report(StopReason.LIMIT)
             assistant = Message(Role.ASSISTANT, result.text, (proposal,))
             # A new pair must fit mandatory material; older optional pairs may be evicted.
             budget.check_context(_context_size([*mandatory, assistant], projected))
