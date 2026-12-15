@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from taklebox._ledger_codec import decode_event, encode_event
 from taklebox._state_codec import (
     decode_delta,
     decode_intent,
@@ -20,6 +21,15 @@ from taklebox._state_codec import (
     scope_key,
 )
 from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionStatus
+from taklebox.core.ledger import (
+    MAX_EVENT_COUNT,
+    MAX_EXPORT_BYTES,
+    MAX_QUERY_PAGE,
+    EventKind,
+    LedgerEvent,
+    check_identity,
+)
+from taklebox.core.ledger_lifecycle import validate_lifecycle
 from taklebox.core.state import (
     ActionKey,
     DispatchIntent,
@@ -96,8 +106,7 @@ _SCHEMA_V2 = {
 }
 
 
-# Additive schema only. The ledger-aware transactional operations arrive in
-# subsequent increments; legacy action rows are never synthesized into events.
+# Legacy action rows are never synthesized into ledger events.
 _SCHEMA_V3_ADDITIONS = {
     "ledger_runs": """
         CREATE TABLE ledger_runs (
@@ -228,8 +237,187 @@ class SQLiteStateStore:
         with self._transaction():
             return self._load(scope)
 
+    def start_ledger_run(self, event: LedgerEvent) -> StateSnapshot:
+        """Capture current scoped baseline and first event in one transaction."""
+        with self._transaction():
+            if event.kind != EventKind.RUN_STARTED or event.sequence != 1:
+                raise StateError("invalid ledger run start")
+            if self._unresolved(event.scope):
+                raise StateError("unresolved dispatch intent")
+            existing = self._db.execute(
+                "SELECT 1 FROM action_records WHERE run_id = ? LIMIT 1",
+                (event.run_id,),
+            ).fetchone()
+            if existing is not None:
+                raise StateError("legacy run identity already used")
+            baseline = self._load(event.scope)
+            payload = encode_snapshot(baseline)
+            if decode_snapshot(payload) != baseline:
+                raise StateError("invalid ledger baseline")
+            self._db.execute(
+                "INSERT INTO ledger_runs(scope, run_id, baseline_version, baseline) "
+                "VALUES(?, ?, ?, ?)",
+                (scope_key(event.scope), event.run_id, baseline.version, payload),
+            )
+            self._append_ledger(event.scope, event.run_id, (event,))
+            return baseline
+
+    def _ledger_history(
+        self,
+        scope: StateScope,
+        run_id: str,
+        *,
+        allow_empty: bool = False,
+    ) -> tuple[StateSnapshot, tuple[LedgerEvent, ...], int]:
+        """Read and validate a bounded exact-scope history inside the caller's transaction."""
+        check_identity(run_id)
+        for value in (scope.agent_id, scope.server_id, scope.destination):
+            check_identity(value)
+        key = scope_key(scope)
+        row = self._db.execute(
+            "SELECT baseline_version, baseline FROM ledger_runs WHERE scope = ? AND run_id = ?",
+            (key, run_id),
+        ).fetchone()
+        if row is None:
+            raise StateError("ledger run unavailable")
+        baseline = decode_snapshot(row[1])
+        if (
+            baseline.scope != scope
+            or baseline.version != row[0]
+            or encode_snapshot(baseline) != row[1]
+        ):
+            raise StateError("invalid ledger baseline")
+        size = len(row[1])
+        events: list[LedgerEvent] = []
+        rows = self._db.execute(
+            "SELECT sequence, payload FROM ledger_events "
+            "WHERE scope = ? AND run_id = ? ORDER BY sequence LIMIT ?",
+            (key, run_id, MAX_EVENT_COUNT + 1),
+        )
+        for sequence, payload in rows:
+            size += len(payload)
+            if size > MAX_EXPORT_BYTES or len(events) >= MAX_EVENT_COUNT:
+                raise StateError("ledger history exceeds limit")
+            event = decode_event(payload)
+            if event.sequence != sequence:
+                raise StateError("ledger row identity mismatch")
+            events.append(event)
+        history = tuple(events)
+        if history:
+            validate_lifecycle(
+                history,
+                scope=scope,
+                run_id=run_id,
+                baseline_version=baseline.version,
+            )
+        elif not allow_empty:
+            raise StateError("missing ledger run start")
+        return baseline, history, size
+
+    def _append_ledger(
+        self,
+        scope: StateScope,
+        run_id: str,
+        events: tuple[LedgerEvent, ...],
+    ) -> None:
+        """Internal append primitive; caller owns the transaction and state grouping."""
+        if not isinstance(events, tuple) or not 1 <= len(events) <= MAX_QUERY_PAGE:
+            raise StateError("invalid ledger append batch")
+        baseline, history, size = self._ledger_history(scope, run_id, allow_empty=True)
+        if len(history) + len(events) > MAX_EVENT_COUNT:
+            raise StateError("ledger event limit exceeded")
+        validate_lifecycle(
+            history + events,
+            scope=scope,
+            run_id=run_id,
+            baseline_version=baseline.version,
+        )
+        encoded: list[tuple[str, str, int, str]] = []
+        for event in events:
+            payload = encode_event(event)
+            size += len(payload)
+            if size > MAX_EXPORT_BYTES or decode_event(payload) != event:
+                raise StateError("invalid ledger append payload or size")
+            encoded.append((scope_key(scope), run_id, event.sequence, payload))
+        self._db.executemany(
+            "INSERT INTO ledger_events(scope, run_id, sequence, payload) VALUES(?, ?, ?, ?)",
+            encoded,
+        )
+
+    def append_ledger_events(
+        self,
+        scope: StateScope,
+        run_id: str,
+        events: tuple[LedgerEvent, ...],
+    ) -> None:
+        """Append pre-dispatch evidence only; effect-bearing operations require atomic ports."""
+        with self._transaction():
+            if not isinstance(events, tuple) or not 1 <= len(events) <= MAX_QUERY_PAGE:
+                raise StateError("invalid ledger append batch")
+            allowed = {
+                EventKind.PROPOSED,
+                EventKind.VALIDATED,
+                EventKind.REFUSED,
+                EventKind.POLICY_ALLOWED,
+                EventKind.POLICY_DENIED,
+                EventKind.APPROVAL_REQUIRED,
+                EventKind.APPROVAL_GRANTED,
+                EventKind.APPROVAL_DENIED,
+                EventKind.APPROVAL_CONSUMED,
+                EventKind.PROVIDER_FAILED,
+                EventKind.BATCH_REFUSED,
+                EventKind.RUN_STOPPED,
+            }
+            for event in events:
+                if not isinstance(event, LedgerEvent) or event.kind not in allowed:
+                    raise StateError("ledger event requires atomic state operation")
+            baseline, history, _ = self._ledger_history(scope, run_id)
+            progress = validate_lifecycle(
+                history,
+                scope=scope,
+                run_id=run_id,
+                baseline_version=baseline.version,
+            )
+            if self._unresolved(scope) or self._load(scope).version != progress.state_version:
+                raise StateError("ledger state no longer current")
+            self._append_ledger(scope, run_id, events)
+
+    def read_ledger_baseline(self, scope: StateScope, run_id: str) -> StateSnapshot:
+        """Historical baseline, not a current grant or proof of prior ledger coverage."""
+        with self._transaction():
+            baseline, _, _ = self._ledger_history(scope, run_id)
+            return baseline
+
+    def query_ledger_events(
+        self,
+        scope: StateScope,
+        run_id: str,
+        *,
+        after: int = 0,
+        limit: int = MAX_QUERY_PAGE,
+    ) -> tuple[LedgerEvent, ...]:
+        """Read validated events in sequence order after an exclusive cursor."""
+        with self._transaction():
+            if (
+                type(after) is not int
+                or not 0 <= after <= MAX_EVENT_COUNT
+                or type(limit) is not int
+                or not 1 <= limit <= MAX_QUERY_PAGE
+            ):
+                raise StateError("invalid ledger query bounds")
+            _, history, _ = self._ledger_history(scope, run_id)
+            if after > len(history):
+                raise StateError("ledger cursor outside history")
+            return history[after : after + limit]
+
     def begin(self, intent: DispatchIntent) -> None:
         with self._transaction():
+            existing = self._db.execute(
+                "SELECT 1 FROM ledger_runs WHERE run_id = ?",
+                (intent.key.run_id,),
+            ).fetchone()
+            if existing is not None:
+                raise StateError("ledger run requires atomic intent operation")
             encoded = encode_intent(intent)
             if decode_intent(encoded) != intent:
                 raise StateError("invalid intent encoding")

@@ -79,6 +79,7 @@ def validate_lifecycle(
     scope: StateScope,
     run_id: str,
     require_stopped: bool = False,
+    baseline_version: int | None = None,
 ) -> LedgerProgress:
     """Validate contiguous exact-scope history, including an incomplete crash prefix.
 
@@ -92,12 +93,18 @@ def validate_lifecycle(
         or not 1 <= len(events) <= MAX_EVENT_COUNT
         or not isinstance(scope, StateScope)
         or type(require_stopped) is not bool
+        or (
+            baseline_version is not None
+            and (
+                type(baseline_version) is not int or not 0 <= baseline_version <= MAX_STATE_VERSION
+            )
+        )
     ):
         raise _invalid()
     active: _Attempt | None = None
     unresolved: tuple[_Attempt, LedgerEvent] | None = None
     actions: set[str] = set()
-    version: int | None = None
+    version = baseline_version
     stopped = False
     halted = False
     batch_remaining = 0
