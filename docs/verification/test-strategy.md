@@ -36,3 +36,5 @@ M4.1b [lifecycle validation](m4-ledger-lifecycle.md) merged and verified. M4.2a1
 M4.2a1 [SQLite v3 migration](m4-sqlite-migration.md) merged and verified. M4.2a2 [ledger persistence](m4-ledger-persistence.md) candidate; atomic effect/state operations and executor composition NOT RUN.
 
 M4.2a2 [ledger persistence](m4-ledger-persistence.md) merged and verified. M4.2b1 [atomic dispatch and terminal](m4-ledger-atomic.md) candidate; linked recovery/reconciliation and executor composition NOT RUN.
+
+M4.2b1 [atomic dispatch and terminal](m4-ledger-atomic.md) merged and verified. M4.2b2 [atomic recovery and reconciliation](m4-ledger-recovery.md) candidate; executor composition NOT RUN.

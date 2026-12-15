@@ -1,6 +1,8 @@
 """Atomic ledger intent and terminal persistence in synthetic SQLite fixtures."""
 
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -9,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from taklebox._ledger_codec import encode_event
+from taklebox._state_codec import encode_intent
 from taklebox.core.contracts import (
     EvidenceLevel,
     ExecutionOutcome,
@@ -22,6 +26,7 @@ from taklebox.core.policy import ActionEffect, ActionScope, EffectiveAction
 from taklebox.core.state import (
     DispatchIntent,
     Fact,
+    ReconciliationRecord,
     StateDelta,
     StateError,
     StateScope,
@@ -174,3 +179,179 @@ class AtomicLedgerTests(unittest.TestCase):
         self.assertEqual(events[-1].reason, EventReason.UNCERTAIN)
         self.assertEqual(events[-2].kind, EventKind.COMMITTED)
         self.assertEqual(self.store.recover(SCOPE, terminal.observed_at), (self.intent,))
+
+    def _review(self, unknown: TerminalRecord) -> ReconciliationRecord:
+        observed = unknown.observed_at + timedelta(seconds=1)
+        terminal = replace(self._terminal(), observed_at=observed)
+        return ReconciliationRecord(
+            SCOPE,
+            self.intent.action_digest,
+            self.intent.expected_version,
+            "fixture-evidence",
+            "fixture-reviewer",
+            observed + timedelta(seconds=1),
+            terminal,
+            DELTA,
+        )
+
+    def test_recovery_and_review_preserve_unknown(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.close()
+        observed = NOW + timedelta(seconds=2)
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.recover_ledger(SCOPE, observed), (self.intent,))
+            unknown = reopened.read_terminal(self.intent.key)
+            assert unknown is not None
+            self.assertEqual(unknown.outcome.status, ExecutionStatus.UNKNOWN)
+            self.assertEqual(unknown.outcome.evidence, EvidenceLevel.NONE)
+            self.assertEqual(reopened.load(SCOPE), self.baseline)
+            events = reopened.query_ledger_events(SCOPE, "run")
+            self.assertEqual(events[-2].kind, EventKind.RECOVERED_UNKNOWN)
+            self.assertEqual(events[-2].source_sequence, INTENT_EVENT.sequence)
+            self.assertEqual(events[-1].kind, EventKind.RUN_STOPPED)
+            self.assertEqual(reopened.recover_ledger(SCOPE, observed), (self.intent,))
+            self.assertEqual(reopened.query_ledger_events(SCOPE, "run"), events)
+            record = self._review(unknown)
+            with self.assertRaises(StateError):
+                reopened.reconcile(record)
+            updated = reopened.reconcile_ledger(record)
+            self.assertEqual(updated.version, 1)
+            self.assertEqual(reopened.read_terminal(self.intent.key), unknown)
+            self.assertEqual(reopened.read_reconciliation(self.intent.key), record)
+            self.assertEqual(reopened.unresolved(SCOPE), ())
+            history = reopened.query_ledger_events(SCOPE, "run")
+            self.assertEqual(history[:-1], events)
+            self.assertEqual(history[-1].kind, EventKind.RECONCILED)
+            self.assertEqual(history[-1].source_sequence, events[-2].sequence)
+            self.assertEqual(history[-1].reviewer_id, record.reviewer_id)
+            with self.assertRaises(StateError):
+                reopened.reconcile_ledger(record)
+        with closing(SQLiteStateStore(self.path)) as reopened:
+            self.assertEqual(reopened.load(SCOPE), updated)
+            self.assertEqual(reopened.recover_ledger(SCOPE, observed), ())
+            self.assertEqual(reopened.read_reconciliation(self.intent.key), record)
+
+    def test_recovery_and_reconciliation_rollback(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        observed = NOW + timedelta(seconds=2)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER fixture_abort BEFORE INSERT ON ledger_events "
+                "WHEN NEW.sequence = 7 BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.recover_ledger(SCOPE, observed)
+        self.assertIsNone(self.store.read_terminal(self.intent.key))
+        self.assertEqual(self.store.query_ledger_events(SCOPE, "run"), (*self.prefix, INTENT_EVENT))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DROP TRIGGER fixture_abort")
+        self.store.recover_ledger(SCOPE, observed)
+        unknown = self.store.read_terminal(self.intent.key)
+        assert unknown is not None
+        record = self._review(unknown)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                "CREATE TRIGGER fixture_abort BEFORE INSERT ON ledger_events "
+                "WHEN NEW.sequence = 8 BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+            )
+        with self.assertRaises(StateError):
+            self.store.reconcile_ledger(record)
+        self.assertEqual(self.store.load(SCOPE), self.baseline)
+        self.assertEqual(self.store.read_terminal(self.intent.key), unknown)
+        self.assertIsNone(self.store.read_reconciliation(self.intent.key))
+        self.assertEqual(self.store.unresolved(SCOPE), (self.intent,))
+        self.assertEqual(self.store.query_ledger_events(SCOPE, "run"), events)
+
+    def test_committed_unknown_review_and_missing_record_fail_closed(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        unknown = self._terminal(ExecutionStatus.UNKNOWN)
+        self.store.commit_ledger(self.intent, unknown, StateDelta(), invoked_at=NOW)
+        record = self._review(unknown)
+        with self.assertRaises(StateError):
+            self.store.reconcile_ledger(replace(record, action_digest="d" * 64))
+        self.assertEqual(self.store.unresolved(SCOPE), (self.intent,))
+        self.store.reconcile_ledger(record)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM reconciliation_records")
+        with self.assertRaises(StateError):
+            self.store.unresolved(SCOPE)
+        with self.assertRaises(StateError):
+            self.store.start_ledger_run(replace(START, run_id="new"))
+
+    def test_process_exit_ledger_recovery(self) -> None:
+        # Only a local marker stands in for invocation; never call an external tool.
+        script = """
+import os
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+from taklebox._ledger_codec import decode_event
+from taklebox._state_codec import decode_intent
+from taklebox.core.contracts import EvidenceLevel, ExecutionOutcome, ExecutionStatus, JsonObject
+from taklebox.core.policy import EffectiveAction
+from taklebox.core.state import StateDelta, TerminalRecord
+from taklebox.sqlite_state import SQLiteStateStore
+
+path, encoded_intent, encoded_event, phase, marker = sys.argv[1:]
+intent = decode_intent(encoded_intent)
+event = decode_event(encoded_event)
+binding = event.binding
+assert binding is not None
+action = EffectiveAction(
+    intent.action_scope,
+    binding.policy_digest,
+    intent.key.action_id,
+    intent.call_id,
+    intent.ref,
+    intent.scope.destination,
+    JsonObject(),
+    intent.effect,
+)
+store = SQLiteStateStore(Path(path))
+store.begin_ledger(intent, action, event)
+if phase != "before_send":
+    Path(marker).write_text("synthetic send", encoding="utf-8")
+if phase == "after_commit":
+    outcome = ExecutionOutcome(
+        intent.context, ExecutionStatus.SUCCESS, EvidenceLevel.PROTOCOL, None
+    )
+    terminal = TerminalRecord(intent.key, outcome, intent.created_at + timedelta(seconds=1))
+    store.commit_ledger(intent, terminal, StateDelta(), invoked_at=intent.created_at)
+os._exit(0)
+"""
+        for phase in ("before_send", "after_send", "after_commit"):
+            with self.subTest(phase=phase):
+                path = self.path.with_name(f"{phase}.sqlite3")
+                marker = path.with_suffix(".marker")
+                with closing(SQLiteStateStore(path)) as store:
+                    store.start_ledger_run(START)
+                    store.append_ledger_events(SCOPE, "run", (PROPOSED, VALIDATED, ALLOWED))
+                args = [
+                    sys.executable,
+                    "-c",
+                    script,
+                    str(path),
+                    encode_intent(self.intent),
+                    encode_event(INTENT_EVENT),
+                    phase,
+                    str(marker),
+                ]
+                subprocess.run(args, check=True, timeout=10, capture_output=True)
+                self.assertEqual(marker.exists(), phase != "before_send")
+                with closing(SQLiteStateStore(path)) as reopened:
+                    blocked = reopened.recover_ledger(SCOPE, NOW + timedelta(seconds=2))
+                    terminal = reopened.read_terminal(self.intent.key)
+                    assert terminal is not None
+                    events = reopened.query_ledger_events(SCOPE, "run")
+                    if phase == "after_commit":
+                        self.assertEqual(blocked, ())
+                        self.assertEqual(terminal.outcome.status, ExecutionStatus.SUCCESS)
+                        self.assertEqual(events[-1].kind, EventKind.COMMITTED)
+                    else:
+                        self.assertEqual(blocked, (self.intent,))
+                        self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+                        self.assertEqual(events[-2].kind, EventKind.RECOVERED_UNKNOWN)
+                        self.assertEqual(events[-1].kind, EventKind.RUN_STOPPED)
+                    self.assertEqual(reopened.load(SCOPE), self.baseline)
