@@ -126,6 +126,7 @@ def test_review_refuses_stale_malformed_and_expired_responses() -> None:
 
             async def approve(action: EffectiveAction) -> OperatorDecision:
                 for answer in (b"", b"approve\n", b"approve " + b"0" * 64 + b"\n"):
+
                     async def exchange(display: bytes, answer: bytes = answer) -> bytes:
                         return answer
 
