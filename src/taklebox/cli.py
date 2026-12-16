@@ -100,6 +100,19 @@ def _ledger(args: argparse.Namespace) -> str:
             apply=args.apply,
         )
         return json.dumps(result, sort_keys=True)
+    if args.ledger_command == "reconcile":
+        from taklebox.ledger_operator import reconcile_database
+
+        result = reconcile_database(
+            args.database,
+            scope,
+            args.backup_dir,
+            args.review,
+            confirm_exclusive=args.confirm_exclusive,
+            confirm_reviewed=args.confirm_reviewed,
+            apply=args.apply,
+        )
+        return json.dumps(result, sort_keys=True)
     encoded = read_ledger_export(args.database, scope, args.run_id)
     if args.ledger_command == "inspect":
         return replay_export(encoded).report
@@ -133,7 +146,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     inspect = ledger_commands.add_parser("inspect", help="Print a sanitized historical report")
     export = ledger_commands.add_parser("export", help="Write a fresh private canonical export")
     recover = ledger_commands.add_parser("recover", help="Conservatively recover pending evidence")
-    for command in (inspect, export, recover):
+    reconcile = ledger_commands.add_parser("reconcile", help="Apply reviewed application evidence")
+    for command in (inspect, export, recover, reconcile):
         command.add_argument("database", type=Path)
         command.add_argument("--agent", required=True)
         command.add_argument("--server", required=True)
@@ -141,9 +155,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     for command in (inspect, export):
         command.add_argument("--run-id", required=True)
     export.add_argument("--output", required=True, type=Path)
-    recover.add_argument("--backup-dir", required=True, type=Path)
-    recover.add_argument("--confirm-exclusive", required=True, action="store_true")
-    recover.add_argument("--apply", required=True, action="store_true")
+    for command in (recover, reconcile):
+        command.add_argument("--backup-dir", required=True, type=Path)
+        command.add_argument("--confirm-exclusive", required=True, action="store_true")
+        command.add_argument("--apply", required=True, action="store_true")
+    reconcile.add_argument("--review", required=True, type=Path)
+    reconcile.add_argument("--confirm-reviewed", required=True, action="store_true")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from taklebox._export_codec import decode_export, encode_export
 from taklebox._ledger_codec import encode_event
-from taklebox._state_codec import encode_intent
+from taklebox._state_codec import encode_intent, encode_reconciliation
 from taklebox.backup import BackupManifest, backup_database, restore_database
 from taklebox.core.contracts import (
     EvidenceLevel,
@@ -43,7 +43,7 @@ from taklebox.core.state import (
     StateScope,
     TerminalRecord,
 )
-from taklebox.ledger_operator import recover_database
+from taklebox.ledger_operator import reconcile_database, recover_database
 from taklebox.replay import replay_export
 from taklebox.sqlite_state import SQLiteStateStore
 
@@ -753,4 +753,203 @@ os._exit(0)
         self.assertEqual(self.path.read_bytes(), before)
         with closing(SQLiteStateStore(self.path, read_only=True)) as store:
             self.assertIsNone(store.read_terminal(self.intent.key))
+            self.assertEqual(store.unresolved(SCOPE), (self.intent,))
+
+    def _operator_review(self) -> tuple[TerminalRecord, ReconciliationRecord, Path]:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.recover_ledger(SCOPE, NOW + timedelta(seconds=2))
+        unknown = self.store.read_terminal(self.intent.key)
+        assert unknown is not None
+        record = self._review(unknown)
+        # Use the decoded historical context, including its canonical float deadline.
+        outcome = replace(record.terminal.outcome, context=unknown.outcome.context)
+        record = replace(record, terminal=replace(record.terminal, outcome=outcome))
+        self.store.close()
+        path = self.path.with_name("review.json")
+        path.touch(mode=0o600, exist_ok=False)
+        path.write_text(encode_reconciliation(record), encoding="ascii")
+        return unknown, record, path
+
+    def _reconcile_args(self, review: Path, backup: Path) -> list[str]:
+        return [
+            sys.executable,
+            "-m",
+            "taklebox",
+            "ledger",
+            "reconcile",
+            str(self.path),
+            "--agent",
+            "agent",
+            "--server",
+            "server",
+            "--destination",
+            "target",
+            "--review",
+            str(review),
+            "--backup-dir",
+            str(backup),
+            "--confirm-exclusive",
+            "--apply",
+            "--confirm-reviewed",
+        ]
+
+    def test_operator_reconcile_cli_preserves_unknown_and_backup(self) -> None:
+        unknown, record, review = self._operator_review()
+        before = review.read_bytes()
+        backup = self.path.with_name("before")
+        args = self._reconcile_args(review, backup)
+        missing = subprocess.run(args[:-1], capture_output=True, text=True, timeout=5, check=False)
+        self.assertEqual(missing.returncode, 2)
+        self.assertFalse(backup.exists())
+        result = subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "backup_verified": True,
+                "reconciled": 1,
+                "state_version": 1,
+                "scope_blocked": False,
+                "execution_enabled": False,
+            },
+        )
+        self.assertFalse(result.stderr)
+        self.assertEqual(review.read_bytes(), before)
+        manifest = BackupManifest.decode((backup / "manifest.json").read_text(encoding="ascii"))
+        restored = self.path.with_name("restored.sqlite3")
+        restore_database(backup / "backup.sqlite3", restored, manifest)
+        with closing(SQLiteStateStore(restored, read_only=True)) as store:
+            self.assertEqual(store.read_terminal(self.intent.key), unknown)
+            self.assertIsNone(store.read_reconciliation(self.intent.key))
+            self.assertEqual(store.unresolved(SCOPE), (self.intent,))
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            self.assertEqual(store.read_terminal(self.intent.key), unknown)
+            self.assertEqual(store.read_reconciliation(self.intent.key), record)
+            self.assertEqual(store.unresolved(SCOPE), ())
+            replay = replay_export(store.export_ledger_run(SCOPE, "run"))
+            self.assertEqual(replay.snapshot, store.load(SCOPE))
+            self.assertEqual(replay.evidence.events[-1].kind, EventKind.RECONCILED)
+        original = self.path.read_bytes()
+        duplicate = self._reconcile_args(review, self.path.with_name("duplicate"))
+        result = subprocess.run(duplicate, capture_output=True, text=True, timeout=5, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "taklebox: operation failed\n")
+        self.assertFalse(result.stdout)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_operator_reconcile_no_effect_keeps_version(self) -> None:
+        unknown, record, review = self._operator_review()
+        terminal = replace(
+            record.terminal,
+            outcome=ExecutionOutcome(
+                unknown.outcome.context, ExecutionStatus.REJECTED, EvidenceLevel.APPLICATION, False
+            ),
+        )
+        record = replace(record, terminal=terminal, delta=StateDelta())
+        review.write_text(encode_reconciliation(record), encoding="ascii")
+        result = reconcile_database(
+            self.path,
+            SCOPE,
+            self.path.with_name("before"),
+            review,
+            confirm_exclusive=True,
+            confirm_reviewed=True,
+            apply=True,
+        )
+        self.assertEqual(result["state_version"], 0)
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            self.assertEqual(store.read_terminal(self.intent.key), unknown)
+            self.assertEqual(store.load(SCOPE), self.baseline)
+            self.assertEqual(store.read_reconciliation(self.intent.key), record)
+            self.assertEqual(store.unresolved(SCOPE), ())
+
+    def test_operator_reconcile_rejects_mismatch_and_rolls_back(self) -> None:
+        unknown, record, review = self._operator_review()
+        original = self.path.read_bytes()
+        wrong_key = replace(record.terminal.key, action_id="other")
+        wrong_context = replace(record.terminal.outcome.context, deadline=200.0)
+        wrong_outcome = replace(record.terminal.outcome, context=wrong_context)
+        for index, invalid in enumerate(
+            (
+                replace(record, scope=replace(SCOPE, agent_id="other")),
+                replace(record, terminal=replace(record.terminal, key=wrong_key)),
+                replace(record, terminal=replace(record.terminal, outcome=wrong_outcome)),
+                replace(record, action_digest="f" * 64),
+                replace(record, expected_version=1),
+                replace(
+                    record,
+                    terminal=replace(
+                        record.terminal, observed_at=unknown.observed_at - timedelta(days=1)
+                    ),
+                ),
+                replace(record, reviewed_at=datetime.now(UTC) + timedelta(days=1)),
+            )
+        ):
+            review.write_text(encode_reconciliation(invalid), encoding="ascii")
+            with self.assertRaises(StateError):
+                reconcile_database(
+                    self.path,
+                    SCOPE,
+                    self.path.with_name(f"invalid-{index}"),
+                    review,
+                    confirm_exclusive=True,
+                    confirm_reviewed=True,
+                    apply=True,
+                )
+            self.assertEqual(self.path.read_bytes(), original)
+        canonical = encode_reconciliation(record)
+        for index, field in enumerate((3, 4)):
+            row = json.loads(canonical)
+            row[field] = ""
+            review.write_text(json.dumps(row, separators=(",", ":")), encoding="ascii")
+            with self.assertRaises(StateError):
+                reconcile_database(
+                    self.path,
+                    SCOPE,
+                    self.path.with_name(f"bad-id-{index}"),
+                    review,
+                    confirm_exclusive=True,
+                    confirm_reviewed=True,
+                    apply=True,
+                )
+            self.assertEqual(self.path.read_bytes(), original)
+        for index, encoded in enumerate(
+            (
+                canonical + "\n",
+                canonical.replace('"APPLICATION"', '"PROTOCOL"'),
+                canonical.replace('["ready",true]', '["ready","private"]'),
+                canonical.replace('"APPLICATION",true', '"APPLICATION",false'),
+            )
+        ):
+            self.assertNotEqual(encoded, canonical)
+            review.write_text(encoded, encoding="ascii")
+            with self.assertRaises(StateError):
+                reconcile_database(
+                    self.path,
+                    SCOPE,
+                    self.path.with_name(f"bad-record-{index}"),
+                    review,
+                    confirm_exclusive=True,
+                    confirm_reviewed=True,
+                    apply=True,
+                )
+            self.assertEqual(self.path.read_bytes(), original)
+        review.write_text(canonical, encoding="ascii")
+        with (
+            patch.object(SQLiteStateStore, "_append_ledger", side_effect=StateError("fixture")),
+            self.assertRaises(StateError),
+        ):
+            reconcile_database(
+                self.path,
+                SCOPE,
+                self.path.with_name("rollback"),
+                review,
+                confirm_exclusive=True,
+                confirm_reviewed=True,
+                apply=True,
+            )
+        self.assertEqual(self.path.read_bytes(), original)
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            self.assertEqual(store.read_terminal(self.intent.key), unknown)
+            self.assertIsNone(store.read_reconciliation(self.intent.key))
             self.assertEqual(store.unresolved(SCOPE), (self.intent,))
