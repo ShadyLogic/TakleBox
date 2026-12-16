@@ -67,6 +67,13 @@ class IncidentLease:
             if os.write(fd, payload) != len(payload):
                 raise IncidentError()
             info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_nlink != 1
+            ):
+                raise IncidentError()
             self._identity = (info.st_dev, info.st_ino)
             os.fsync(fd)
             os.fsync(self._fd)
@@ -74,7 +81,11 @@ class IncidentLease:
             os.close(fd)
 
     def _verify_marker(self) -> None:
-        fd = os.open(_MARKER, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=self._fd)
+        fd = os.open(
+            _MARKER,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            dir_fd=self._fd,
+        )
         try:
             info = os.fstat(fd)
             if (

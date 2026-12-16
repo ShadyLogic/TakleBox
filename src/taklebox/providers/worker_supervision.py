@@ -98,10 +98,19 @@ class CleanupSupervisor:
         self._start = 0
         self._deadline = 0
         self._fault = False
+        self._evidence: CleanupEvidence | None = None
 
     @property
     def state(self) -> CleanupState:
         return self._state
+
+    @property
+    def cleanup_deadline_ns(self) -> int:
+        return self._deadline
+
+    @property
+    def clean_evidence(self) -> CleanupEvidence | None:
+        return self._evidence if self._state == CleanupState.CLEAN else None
 
     def _call(self, action: Callable[[], None]) -> None:
         try:
@@ -109,11 +118,14 @@ class CleanupSupervisor:
         except Exception:
             self._fault = True
 
-    def stop(self) -> CleanupState:
+    def stop(self, trigger_ns: int | None = None) -> CleanupState:
         """Begin disposal on any exit, including successful result or refusal."""
         if self._state != CleanupState.ACTIVE:
             return self._state
-        self._start = min(self._clock(), self._work_deadline)
+        now = self._clock()
+        if trigger_ns is not None and (type(trigger_ns) is not int or not 0 < trigger_ns <= now):
+            raise ValueError("invalid cleanup trigger")
+        self._start = min(now, self._work_deadline, now if trigger_ns is None else trigger_ns)
         self._deadline = min(self._start + MAX_CLEANUP_NS, self._session_deadline)
         self._state = CleanupState.ABORT
         self._call(self._close_results)
@@ -141,6 +153,7 @@ class CleanupSupervisor:
                 self._fault = True
             elif evidence.complete(self._owner_id):
                 if not self._fault and self._clock() < self._deadline:
+                    self._evidence = evidence
                     self._state = CleanupState.CLEAN
                 else:
                     self._state = CleanupState.BLOCKED

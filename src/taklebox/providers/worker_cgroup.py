@@ -215,8 +215,9 @@ class ExclusiveScope:
         self._verify_owner()
         if self._worker >= 0 or _dirs(self._root) != {"owner"}:
             raise ContainmentError()
-        if _read(self._root, "cgroup.procs") or _read(self._owner, "cgroup.procs") != str(
-            self._pid
+        if (
+            _read(self._root, "cgroup.procs")
+            or _read(self._owner, "cgroup.procs") != str(self._pid)
         ):
             raise ContainmentError()
         _write(self._root, "cgroup.subtree_control", "+cpu +memory +pids")
@@ -228,14 +229,18 @@ class ExclusiveScope:
         self._verify_worker()
         if not self.empty():
             raise ContainmentError()
-        fields = WORKER.fields() | {
+        fields = self._worker_fields()
+        for name, value in fields.items():
+            _write(self._worker, name, value)
+        _check_fields(self._worker, fields)
+
+    @staticmethod
+    def _worker_fields() -> dict[str, str]:
+        return WORKER.fields() | {
             "memory.oom.group": "1",
             "cgroup.max.descendants": "0",
             "cgroup.max.depth": "0",
         }
-        for name, value in fields.items():
-            _write(self._worker, name, value)
-        _check_fields(self._worker, fields)
 
     def _verify_worker(self) -> None:
         self._verify_owner()
@@ -257,7 +262,7 @@ class ExclusiveScope:
             or set(_read(self._owner, "cgroup.procs").split()) != {str(self._pid), str(pid)}
         ):
             raise ContainmentError()
-        _check_fields(self._worker, WORKER.fields())
+        _check_fields(self._worker, self._worker_fields())
         _write(self._worker, "cgroup.procs", str(pid))
         self._attached = True
         if (
@@ -286,14 +291,14 @@ class ExclusiveScope:
     def remove(self) -> None:
         if not self.empty():
             raise ContainmentError()
+        _pinned(self._worker, self._root, "worker")
         os.rmdir("worker", dir_fd=self._root)
         os.close(self._worker)
         self._worker = -1
 
     def close(self) -> None:
         """Close handles only, not a cleanup claim; owner retains incident block."""
-        for name in ("_worker", "_owner", "_root"):
-            fd = getattr(self, name)
+        for fd in (self._worker, self._owner, self._root):
             if fd >= 0:
                 os.close(fd)
-                setattr(self, name, -1)
+        self._worker = self._owner = self._root = -1
