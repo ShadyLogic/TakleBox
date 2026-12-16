@@ -186,3 +186,23 @@ def test_invalid_native_output_count_never_reopens_gate(count: int) -> None:
         worker.finish(ticket, count)
     with pytest.raises(AdmissionError, match="state"):
         worker.admit(ticket)
+
+
+@pytest.mark.parametrize("tokens", [(), (True,), (-1,), (2**31,)])
+def test_invalid_native_input_invalidates_preparation(tokens: tuple[int, ...]) -> None:
+    worker = gate(Clock())
+    ticket = worker.prepare(REQUEST, (1,))
+    with pytest.raises(AdmissionError, match="invalid"):
+        worker.prepare(REQUEST, tokens)
+    with pytest.raises(AdmissionError, match="state"):
+        worker.admit(ticket)
+
+
+def test_cross_worker_incarnation_receipt_is_refused() -> None:
+    clock = Clock()
+    first = gate(clock)
+    old = first.prepare(REQUEST, (1,))
+    second = AdmissionGate("c" * 64, DEADLINE, 8, 2, clock=clock)
+    second.prepare(REQUEST, (1,))
+    with pytest.raises(AdmissionError, match="mismatch"):
+        second.admit(old)

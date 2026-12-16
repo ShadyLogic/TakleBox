@@ -54,7 +54,9 @@ class AdmissionTicket:
 
     def __post_init__(self) -> None:
         if (
-            not all(_digest(v) for v in (self.runner_digest, self.request_digest, self.token_digest))
+            not _digest(self.runner_digest)
+            or not _digest(self.request_digest)
+            or not _digest(self.token_digest)
             or not _positive(self.sequence, MAX_PREPARATIONS)
             or not _positive(self.deadline_ns, 2**63 - 1)
             or not _positive(self.input_tokens, MAX_INPUT_TOKENS)
@@ -176,10 +178,11 @@ class AdmissionGate:
                 self._stop()
                 raise AdmissionError(AdmissionStop.MISMATCH)
             batch = self._batch
-            if batch is None:
+            stored = self._ticket
+            if batch is None or stored is None:
                 self._stop()
                 raise AdmissionError(AdmissionStop.STATE)
-            admitted = AdmittedBatch(ticket, batch)
+            admitted = AdmittedBatch(stored, batch)
             # Linearization is the final clock sample inside this critical
             # section. Cancellation/competing admission serialize on the lock.
             self._check_deadline()

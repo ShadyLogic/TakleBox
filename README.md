@@ -124,3 +124,5 @@ Use an operator-owned trusted parent directory on mounted data storage on BLOCBI
  TakleBox has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.
 
 M5 deadline design: [ADR 0010](docs/decisions/0010-inference-admission-deadline.md) records the agreed atomic admission and late-result rejection boundary. Prior stock server remains blocked; library-backed worker reassessment is next. No live provider qualified or enabled.
+
+[Offline worker admission candidate](docs/verification/m5-worker-admission.md): revised library source assessment, private worker boundary design and synthetic single-use admission primitive. No native provider, IPC, process supervision or real inference enabled.
