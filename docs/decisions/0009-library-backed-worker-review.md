@@ -39,3 +39,7 @@ This trades server integration for responsibility for native ABI compatibility, 
 4. **E5** remains separately authorized only after all required source and experimental gates pass and actual supervised composition is reviewed. Same ledger executor, one allowed synthetic read, one refused proposal, exact replay and resource receipt. No live credentials, external MCP, shared-service changes, inference fallback or new exception. Exposure remediation remains outstanding.
 
 No runtime code, tests, dependencies, lock, schema or host changes in this ADR proposal. Source-only access to the library candidate is the next explicit decision, not a build approval. M5 acceptance/promotion remains BLOCKED.
+
+## Source review outcome (2026-12-16)
+
+PR #77 integrated and verified. Maintainer confirmed read-only upstream source inspection authorization. [Library-backed source gate](../verification/m5-library-backed-source-gate.md) is BLOCKED under the unchanged first-evaluation expiry invariant: the pinned CPU abort callback runs after a computation node and the observation callback is not a pre-computation veto. Direct token/batch and context APIs are useful but insufficient. Do not build/launch this path. E2-E4 experiments NOT RUN; E5 BLOCKED. No new exception or implicit requirement reinterpretation.
