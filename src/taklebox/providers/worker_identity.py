@@ -2,6 +2,8 @@
 
 import math
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from taklebox.core.contracts import (
@@ -23,6 +25,7 @@ from taklebox.providers.worker_admission import (
     MAX_WINDOW,
     AdmissionTicket,
 )
+from taklebox.providers.worker_boundary import WorkerBoundary
 from taklebox.providers.worker_wire import (
     VERSION,
     FrameError,
@@ -31,6 +34,7 @@ from taklebox.providers.worker_wire import (
     parse_ticket,
     request_digest,
 )
+
 
 def _digest(value: str) -> bool:
     return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
@@ -204,6 +208,7 @@ def _read_tool(value: JsonValue) -> ProjectedTool:
 def parse_request(value: JsonMapping) -> InferenceRequest:
     """Reconstruct a typed request, reject extra fields and alternate encodings."""
     try:
+        raw = canonical_body(value)
         obj = _fields(
             value, {"semantic_version", "context", "messages", "tools", "options", "output_reserve"}
         )
@@ -228,7 +233,7 @@ def parse_request(value: JsonMapping) -> InferenceRequest:
             JsonObject.from_mapping(_object(obj["options"])),
             _integer(obj["output_reserve"]),
         )
-        if canonical_body(_serialize(request)) != canonical_body(value):
+        if canonical_body(_serialize(request)) != raw:
             raise FrameError()
         return request
     except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
@@ -294,3 +299,29 @@ def validate_preparation(
     ):
         raise FrameError()
     return ticket
+
+
+def semantic_worker(
+    identity: RunnerIdentity,
+    context: OperationContext,
+    window: int,
+    reserve: int,
+    render: Callable[[InferenceRequest], tuple[int, ...]],
+    evaluate: Callable[[tuple[int, ...], int, Callable[[], bool]], tuple[int, ...]],
+    *,
+    clock: Callable[[], int] = time.monotonic_ns,
+) -> WorkerBoundary:
+    """Bind a one-turn fixture to a trusted context before rendering anything."""
+    absolute = deadline_ns(context.deadline)
+    if type(context.version) is not int or context.version != CONTRACT_VERSION:
+        raise FrameError()
+
+    def checked_render(payload: JsonMapping) -> tuple[int, ...]:
+        request = parse_request(payload)
+        if request.context != context or request.token_budget != reserve:
+            raise FrameError()
+        return render(request)
+
+    return WorkerBoundary(
+        identity.digest(), absolute, window, reserve, checked_render, evaluate, clock=clock
+    )

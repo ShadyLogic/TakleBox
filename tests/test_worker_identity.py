@@ -15,11 +15,11 @@ from taklebox.core.contracts import (
     ToolProposal,
     ToolRef,
 )
-from taklebox.providers.worker_boundary import WorkerBoundary
 from taklebox.providers.worker_identity import (
     RunnerIdentity,
     deadline_ns,
     parse_request,
+    semantic_worker,
     serialize_request,
     validate_preparation,
 )
@@ -176,14 +176,13 @@ def test_exact_worker_receipt_and_overflow_binding() -> None:
     original = request()
     absolute = deadline_ns(original.context.deadline)
 
-    def render(payload: JsonMapping) -> tuple[int, ...]:
-        parsed = parse_request(payload)
-        return tuple(map(ord, parsed.messages[1].text))
+    def render(value: InferenceRequest) -> tuple[int, ...]:
+        return tuple(map(ord, value.messages[1].text))
 
     def evaluate(*args: object) -> tuple[int, ...]:
         pytest.fail("preparation must not evaluate")
 
-    worker = WorkerBoundary(identity, absolute, 12, 2, render, evaluate, clock=lambda: 1)
+    worker = semantic_worker(runner(), original.context, 12, 2, render, evaluate, clock=lambda: 1)
 
     def prepare(value: InferenceRequest) -> JsonMapping:
         frame = encode_frame({"kind": "prepare", "version": 1, "request": serialize_request(value)})
@@ -224,4 +223,32 @@ def test_exact_worker_receipt_and_overflow_binding() -> None:
     with pytest.raises(FrameError):
         worker.handle(
             encode_frame({"kind": "consume", "version": 1, "ticket": ticket_fields(ticket)})
+        )
+
+
+@pytest.mark.parametrize("changed", ["run", "correlation", "deadline", "reserve"])
+def test_worker_rejects_wrong_turn_before_renderer(changed: str) -> None:
+    original = request()
+    variants = {
+        "run": replace(original, context=replace(original.context, run_id="other")),
+        "correlation": replace(original, context=replace(original.context, correlation_id="other")),
+        "deadline": replace(original, context=replace(original.context, deadline=10.126)),
+        "reserve": replace(original, token_budget=3),
+    }
+
+    def render(value: InferenceRequest) -> tuple[int, ...]:
+        pytest.fail("wrong turn reached renderer")
+
+    def evaluate(*args: object) -> tuple[int, ...]:
+        pytest.fail("wrong turn reached evaluator")
+
+    worker = semantic_worker(runner(), original.context, 12, 2, render, evaluate, clock=lambda: 1)
+    frame = encode_frame(
+        {"kind": "prepare", "version": 1, "request": serialize_request(variants[changed])}
+    )
+    with pytest.raises(FrameError):
+        worker.handle(frame)
+    with pytest.raises(FrameError):
+        worker.handle(
+            encode_frame({"kind": "prepare", "version": 1, "request": serialize_request(original)})
         )
