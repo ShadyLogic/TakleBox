@@ -45,11 +45,16 @@ from taklebox.core.policy import (
 )
 from taklebox.core.registry import ToolRegistry
 from taklebox.core.state import StateScope
-from taklebox.providers.worker_identity import RunnerIdentity, deadline_ns, semantic_worker
+from taklebox.providers.worker_identity import (
+    RunnerIdentity,
+    deadline_ns,
+    semantic_worker,
+    serialize_request,
+)
 from taklebox.providers.worker_session import SessionError, WorkerLease, WorkerSessionProvider
 from taklebox.providers.worker_supervision import CleanupEvidence
 from taklebox.providers.worker_transport import PrivateChannel
-from taklebox.providers.worker_wire import decode_frame, frame_body_size
+from taklebox.providers.worker_wire import canonical_body, decode_frame, frame_body_size
 from taklebox.sqlite_state import SQLiteStateStore
 
 
@@ -83,6 +88,10 @@ class Fixture:
         peer = Peer(self, runner, request, endpoint)
         self.leases.append(peer)
         return WorkerLease(runner.digest(), self.window, channel, peer)
+
+    def render_tokens(self, request: InferenceRequest) -> tuple[int, ...]:
+        # Tiny toy renderer only for narrow session state-machine tests.
+        return tuple(map(ord, request.messages[0].text))
 
     def parse(self, request: InferenceRequest, tokens: tuple[int, ...]) -> InferenceResult:
         self.parsed += 1
@@ -124,7 +133,7 @@ class Peer:
     def render(self, request: InferenceRequest) -> tuple[int, ...]:
         self.renders += 1
         self.fixture.requests.append(request)
-        return tuple(map(ord, request.messages[0].text))
+        return self.fixture.render_tokens(request)
 
     def evaluate(
         self, tokens: tuple[int, ...], reserve: int, abort: Callable[[], bool]
@@ -300,9 +309,14 @@ REF = ToolRef("fixture", "read", SCHEMA.digest())
 REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
 SCOPE = StateScope("agent", "fixture", "target")
 OBJECTIVE = "synthetic-objective"
+_DEFAULT_LIMITS = BudgetLimits(max_output_tokens=2)
 
 
 class LedgerFixture(Fixture):
+    def render_tokens(self, request: InferenceRequest) -> tuple[int, ...]:
+        # One synthetic token per byte of the complete canonical request.
+        return tuple(canonical_body(serialize_request(request)))
+
     def parse(self, request: InferenceRequest, tokens: tuple[int, ...]) -> InferenceResult:
         result = super().parse(request, tokens)
         if self.parsed == 1:
@@ -354,7 +368,7 @@ class LedgerRunFixture:
             (PolicyGrant(REF, SCOPE.destination, ActionEffect.READ_ONLY, True),),
         )
 
-    async def run(self, limits: BudgetLimits = BudgetLimits(max_output_tokens=2)) -> RunReport:
+    async def run(self, limits: BudgetLimits = _DEFAULT_LIMITS) -> RunReport:
         async with self.provider:
             return await run_controlled(
                 self.provider,
@@ -381,7 +395,9 @@ def test_ledger_dispatch_after_clean_then_fresh_turn(tmp_path: Path) -> None:
         assert fixture.requests[-1].messages[-1].role == Role.TOOL
         assert all(peer.closed and peer.evaluations == 1 for peer in fixture.leases)
         assert report.budget is not None
-        assert report.budget.reserved_input_tokens == 2 * len(OBJECTIVE)
+        assert report.budget.reserved_input_tokens == sum(
+            len(fixture.render_tokens(value)) for value in fixture.requests
+        )
         assert report.budget.reserved_output_tokens == 4
         assert store.unresolved(SCOPE) == ()
 
@@ -443,7 +459,7 @@ def test_ledger_expired_result_never_dispatches_or_refunds(tmp_path: Path) -> No
         assert fixture.leases[0].closed
         assert runner.transport.calls == fixture.parsed == 0
         assert report.budget is not None
-        assert report.budget.reserved_input_tokens == len(OBJECTIVE)
+        assert report.budget.reserved_input_tokens == len(fixture.render_tokens(fixture.requests[0]))
         assert report.budget.reserved_output_tokens == 2
         events = store.query_ledger_events(SCOPE, "run")
         assert EventKind.PROPOSED not in {event.kind for event in events}
@@ -469,7 +485,9 @@ def test_ledger_cancel_after_consume_never_dispatches_or_refunds(tmp_path: Path)
         assert fixture.leases[0].closed
         assert runner.transport.calls == fixture.parsed == 0
         assert caught.value.report.budget is not None
-        assert caught.value.report.budget.reserved_input_tokens == len(OBJECTIVE)
+        assert caught.value.report.budget.reserved_input_tokens == len(
+            fixture.render_tokens(fixture.requests[0])
+        )
         assert caught.value.report.budget.reserved_output_tokens == 2
 
     store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
@@ -498,3 +516,28 @@ def test_ledger_cleanup_failure_blocks_before_parser_or_dispatch(tmp_path: Path)
         asyncio.run(run(store))
     finally:
         store.close()
+
+
+def test_competing_consume_closes_acceptance_without_retry() -> None:
+    async def run() -> None:
+        ctx = context()
+        fixture = Fixture(hold_result=True)
+        async with fixture.provider(ctx) as provider:
+            original = request(ctx)
+            await account_request(provider, original)
+            task = asyncio.create_task(provider.generate(original))
+            try:
+                await asyncio.wait_for(fixture.evaluated.wait(), timeout=2)
+                with pytest.raises(SessionError):
+                    await provider.generate(original)
+                with pytest.raises(SessionError):
+                    await task
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        assert fixture.leases[0].evaluations == 1
+        assert fixture.leases[0].closed
+        assert fixture.parsed == 0
+
+    asyncio.run(run())

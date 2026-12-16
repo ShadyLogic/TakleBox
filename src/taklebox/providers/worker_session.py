@@ -249,12 +249,15 @@ class WorkerSessionProvider:
             raise TimeoutError
 
     def _begin(self, context: OperationContext) -> None:
-        self._check(context)
-        if self._busy:
+        try:
+            if self._busy:
+                raise SessionError()
+            self._check(context)
+        except BaseException:
             self._closed = True
             if self._active is not None:
                 self._active.supervisor.stop()
-            raise SessionError()
+            raise
         self._busy = True
 
     async def _dispose(self) -> None:
@@ -306,6 +309,14 @@ class WorkerSessionProvider:
             if turn is None:
                 raise SessionError()
             return await turn.account(request)
+        except asyncio.CancelledError:
+            self._closed = True
+            try:
+                await self._dispose()
+            except SessionError:
+                # Keep the cleanup block latched and preserve caller cancellation.
+                pass
+            raise
         except BaseException:
             self._closed = True
             await self._dispose()
@@ -327,6 +338,14 @@ class WorkerSessionProvider:
                 raise SessionError()
             self._check(request.context)
             return replace(result, usage=TokenUsage(ticket.input_tokens, len(tokens)))
+        except asyncio.CancelledError:
+            self._closed = True
+            try:
+                await self._dispose()
+            except SessionError:
+                # Keep the cleanup block latched and preserve caller cancellation.
+                pass
+            raise
         except BaseException:
             self._closed = True
             await self._dispose()
