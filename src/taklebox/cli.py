@@ -139,6 +139,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     discover.add_argument("config", type=Path)
     discover.add_argument("--server", required=True, help="Explicit configured server ID")
     commands.add_parser("demo", help="Run the built-in offline synthetic agent fixture")
+    supervised = commands.add_parser("supervise-fixture", help="Rehearse offline operator review")
+    supervised.add_argument("config", type=Path)
+    supervised.add_argument("--server", required=True)
+    supervised.add_argument("--state-dir", required=True, type=Path)
+    supervised.add_argument("--confirm-synthetic", required=True, action="store_true")
     replay = commands.add_parser("replay", help="Replay a canonical local run export offline")
     replay.add_argument("export", type=Path)
     ledger = commands.add_parser("ledger", help="Offline tools for a closed local ledger")
@@ -182,6 +187,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         elif args.command == "discover":
             output = asyncio.run(_discover(args.config, args.server))
+        elif args.command == "supervise-fixture":
+            from taklebox.supervised_fixture import load_fixture_config, run_supervised_fixture
+
+            output = asyncio.run(
+                run_supervised_fixture(
+                    load_fixture_config(args.config),
+                    args.server,
+                    args.state_dir,
+                    confirm_synthetic=args.confirm_synthetic,
+                )
+            )
         elif args.command == "replay":
             print(_replay(args.export))
             return 0
