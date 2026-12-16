@@ -243,3 +243,22 @@ def test_external_close_cancels_active_exchange_without_waiting_for_deadline() -
             peer.close()
 
     asyncio.run(run())
+
+
+def test_competing_exchange_is_refused_without_queueing() -> None:
+    async def run() -> None:
+        channel, peer = PrivateChannel.pair()
+        loop = asyncio.get_running_loop()
+        try:
+            task = asyncio.create_task(channel.exchange(CANCEL, loop.time() + 60))
+            await asyncio.wait_for(peer_read(peer, len(encode_frame(CANCEL))), timeout=2)
+            with pytest.raises(FrameError):
+                await channel.exchange(CANCEL, loop.time() + 2)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+            assert await loop.sock_recv(peer, 1) == b""
+        finally:
+            channel.close()
+            peer.close()
+
+    asyncio.run(run())

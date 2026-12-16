@@ -85,11 +85,7 @@ class PrivateChannel:
                 "consume": ("result",),
                 "cancel": ("cancelled",),
             }
-            if (
-                self._closed
-                or loop.time() >= deadline
-                or response["kind"] not in expected[kind]
-            ):
+            if self._closed or loop.time() >= deadline or response["kind"] not in expected[kind]:
                 raise FrameError()
             return response
         except (OSError, TimeoutError, ValueError):
