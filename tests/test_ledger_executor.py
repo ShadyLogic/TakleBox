@@ -964,4 +964,3 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         assert report.budget is not None
         self.assertEqual(report.budget.reserved_input_tokens, provider.bound(provider.accounted[0]))
         self.assertEqual(report.budget.reserved_output_tokens, 64)
-
