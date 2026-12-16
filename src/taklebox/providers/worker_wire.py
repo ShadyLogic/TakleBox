@@ -203,7 +203,7 @@ def encode_frame(message: JsonMapping) -> bytes:
     return len(raw).to_bytes(4, "big") + raw
 
 
-def _length(header: bytes) -> int:
+def frame_body_size(header: bytes) -> int:
     if len(header) != 4:
         raise FrameError()
     size = int.from_bytes(header, "big")
@@ -213,7 +213,7 @@ def _length(header: bytes) -> int:
 
 
 def decode_frame(frame: bytes) -> JsonMapping:
-    size = _length(frame[:4])
+    size = frame_body_size(frame[:4])
     if len(frame) != size + 4:
         raise FrameError()
     raw = frame[4:]
@@ -237,7 +237,7 @@ async def read_frame(reader: asyncio.StreamReader, deadline: float) -> JsonMappi
     try:
         async with asyncio.timeout_at(deadline):
             header = await reader.readexactly(4)
-            size = _length(header)
+            size = frame_body_size(header)
             payload = await reader.readexactly(size)
             result = decode_frame(header + payload)
         if loop.time() >= deadline:
