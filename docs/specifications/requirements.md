@@ -15,7 +15,7 @@ Status: proposed. MUST denotes a required acceptance criterion when its mileston
 | R09 | Uncertain effects remain UNKNOWN; reconcile by read-only domain evidence or operator review; never blind-retry mutations. | M3/M4 |
 | R10 | Bound context by provider limits, preserve tool call/result pairing, state, errors and provenance; stop if required context cannot fit. | M4 |
 | R11 | Replay sanitized fixtures without live network or secrets; deterministic state reductions and audit reports. | M4 |
-| R12 | Divebots integration handles private seat/stool keys, prerequisites, response errors and verified departure, through configuration or isolated integration hooks. M5 also requires verified local inference on BLOCBIRD via Ollama, configurable model selection, trusted request-specific accounting and controlled ledger-enabled synthetic MCP execution before the reference service. No mandatory cloud inference. | M5 |
+| R12 | Divebots integration handles private seat/stool keys, prerequisites, response errors and verified departure, through configuration or isolated integration hooks. M5 also requires verified qualified local inference on BLOCBIRD through a provider satisfying R06/R10 and the same ledger executor, configurable provider and model selection, trusted request-specific accounting and controlled ledger-enabled synthetic MCP execution before the reference service. No mandatory cloud inference. | M5 |
 | R13 | Integrate unrelated MCP service using configuration or extension without changing core. | M6 |
 | R14 | Persistent memory isolated by agent, opt-in, provenance and retention; memory never grants authority. | M7 |
 | R15 | Rootless isolated execution, least privilege, scoped egress and no host secrets; document residual risk. | M8 |
@@ -30,3 +30,5 @@ Local-first; no mandatory cloud account. Explicit authorization for remote data 
 
 ## Scope
 A tool being discoverable does not imply approval to use it. Basic generic support is limited to compatible server capabilities and transports; unsupported MCP features must be reported, not silently emulated. No unrestricted host execution, automatic server installation, training, GUI or distributed execution in initial releases.
+
+Maintainer decision 2026-12-16: [ADR 0008](../decisions/0008-qualified-local-inference.md) supersedes the provider-specific M5 Ollama gate. R06/R10 and all other security requirements are unchanged. No provider qualifies by name, isolation alone or mock evidence.

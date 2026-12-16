@@ -3,12 +3,12 @@
 Status: proposed M0 baseline. See [requirements](../specifications/requirements.md), [contracts](../specifications/interfaces.md) and [threat model](../security/threat-model.md).
 
 ## Context and boundaries
-TakleBox mediates between inference providers and external tools; neither can issue privileged runtime instructions. The operator defines agent identity, capabilities, approval policy and budgets. Initial host: BLOCBIRD using existing Ollama, with no dependency on ScopeWeaver or exposed Ollama listener.
+TakleBox mediates between inference providers and external tools; neither can issue privileged runtime instructions. The operator defines agent identity, capabilities, approval policy and budgets. Initial host: BLOCBIRD using a qualified local inference provider, with no dependency on ScopeWeaver or exposed inference listener. Ollama remains an adapter; see [ADR 0008](../decisions/0008-qualified-local-inference.md).
 
 ```text
 Operator / CLI / config
           |
-   Orchestrator ---- Context builder ---- Provider adapter ---- Ollama
+   Orchestrator ---- Context builder ---- Provider adapter ---- Qualified local model
           |
    Tool registry ---- Policy + approval
           |
@@ -45,6 +45,6 @@ Operator / CLI / config
 Discover and snapshot tools; expose only allowed projected schemas; build bounded context; request model proposal; resolve exact server/tool; validate, transform, authorize, obtain approval if needed, resolve secrets, validate and dispatch; classify result; commit ledger and derived state; redact and bound context; repeat or stop. See execution-state.md for crash semantics.
 
 ## Deployment and evolution
-Start with CLI, one agent/run, SQLite and loopback Ollama. MCP Streamable HTTP first; stdio only with explicit operator-pinned commands and isolation. Multiple servers have independent credentials, sessions and namespaces. No automatic trust inheritance across servers. Future concurrent agents require storage isolation, leases, rate limiting and cancellation. Keep scheduling, cloud providers and distributed deployments outside initial scope.
+Start with CLI, one agent/run, SQLite and qualified loopback inference. MCP Streamable HTTP first; stdio only with explicit operator-pinned commands and isolation. Multiple servers have independent credentials, sessions and namespaces. No automatic trust inheritance across servers. Future concurrent agents require storage isolation, leases, rate limiting and cancellation. Keep scheduling, cloud providers and distributed deployments outside initial scope.
 
 Suggested source layout: src/taklebox/{core,providers,mcp,execution,policies,credentials,state,context,memory,events,storage,telemetry,integrations,cli}; examples/{divebots,generic-mcp}; tests/{unit,contract,integration,security,regression}; docs/{architecture,specifications,decisions,roadmap,security,verification,experiments,integrations,research}. Create directories when code exists; do not add placeholder packages.

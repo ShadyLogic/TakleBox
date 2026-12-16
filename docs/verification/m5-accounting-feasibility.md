@@ -32,3 +32,7 @@ Source: operator-supplied M5.2a report; exact integrated dev a73d5e40e19da9b545e
 | Live inference and MCP session | NOT RUN / BLOCKED. |
 
 Source leads in operator report: [Ollama reference source](https://github.com/ollama/ollama/tree/e0e730131950d51c7a75b4381237212d9d1652e1), [prompt construction](https://github.com/ollama/ollama/blob/e0e730131950d51c7a75b4381237212d9d1652e1/server/prompt.go), [runner API](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/README.md). These identify candidate paths, not proof that installed binaries match or that accounting is supported. No R10 exception. See [proposed design review](../decisions/0007-prepared-local-inference.md).
+
+## Subsequent maintainer decision
+
+The historical investigation above preceded [ADR 0008](../decisions/0008-qualified-local-inference.md). The mandatory Ollama requirement is superseded; standalone llama.cpp is approved for restricted feasibility investigation only. Unsupported Ollama accounting remains fail closed. No E2-E5 result or live authorization is implied.
