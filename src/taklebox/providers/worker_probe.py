@@ -106,10 +106,12 @@ class FixtureWorker:
         self._released = False
         self._evidence: CleanupEvidence | None = None
 
-    def release(self) -> None:
+    def release(self, deadline_ns: int) -> None:
         if self._released or self._process.stdin is None:
             raise ContainmentError()
         self._scope.attach(self._child)
+        if time.monotonic_ns() >= deadline_ns:
+            raise ContainmentError()
         self._released = True
         if self._process.stdin.write(b"R") != 1:
             raise ContainmentError()
@@ -154,9 +156,7 @@ class FixtureWorker:
         # Only our fixed, reviewed fixture has this meaning. It has no socket
         # creation, descriptor transfer, model, tool or native evaluation code.
         # Require successful exit AND exact local assertions, not output alone.
-        passed = (
-            self._released and self._process.returncode == 0 and raw == b"fixture-ok\n" and eof
-        )
+        passed = self._released and self._process.returncode == 0 and raw == b"fixture-ok\n" and eof
         self._evidence = CleanupEvidence(self._owner, True, True, True, passed, passed)
         return self._evidence
 
@@ -207,7 +207,7 @@ def run_fixture(owner: str, directory: Path) -> None:
                 try:
                     if time.monotonic_ns() >= work_deadline:
                         raise ContainmentError()
-                    worker.release()
+                    worker.release(work_deadline)
                     while True:
                         if time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_ceiling:
                             raise ContainmentError()
