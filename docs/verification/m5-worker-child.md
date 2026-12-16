@@ -17,3 +17,7 @@ Preferred proof target: a newly created exclusive run-owned delegated domain lea
 ## Tests and limitations
 
 Real fixture child normal exit and TERM/KILL via pidfd, independent sibling remains alive, waitpid confirms leader no longer waitable, refuse unverified release/reaped input. Compose observed leader exit with existing cleanup policy; absent descendants/descriptors/listener/work evidence prevents CLEAN. Synthetic watchdog expiry without a worker response, cancellation starts disposal without renewing cleanup deadline. No actual cgroup kill/containment, descendant proof, bounded kernel operation, session-wide block persistence, semantic request identity, composed executor late-dispatch/no-refund or real model qualification. Local locked checks NOT RUN; exact hosted CI required. No dependency, lock, schema, workflow, existing executor or host changes. E2-E4 experiments NOT RUN, E5 BLOCKED, public-history audit and maintenance ownership outstanding.
+
+## PR #83 integrated receipt
+
+Candidate 17b3b50599726ade514d559bd15e8ee6b1ef2e49 and integrated dev ecf9665a112c99b07851fc8b6b8001c703672e08, [candidate CI 49890129462](https://github.com/ShadyLogic/TakleBox/actions/runs/49890129462) and [integrated CI 49893973785](https://github.com/ShadyLogic/TakleBox/actions/runs/49893973785) both jobs PASS, zero differences, main unchanged. [Semantic identity and containment feasibility](m5-worker-identity.md) continues the proof. No qualification.
