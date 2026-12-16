@@ -64,3 +64,5 @@ M4.6 [composed security matrix](m4-security-matrix.md) merged and verified, both
 M4 accepted and promoted via PRs #62 and #63; see [final receipt](m4-acceptance.md). [M5 design](../decisions/0006-local-runtime-reference-integration.md) and [BLOCBIRD baseline runbook](m5-blocbird-baseline.md) proposed. M5 local runtime, real inference and reference integration tests NOT RUN. Local inference and same ledger-enabled executor are mandatory, not replaceable with an offline fixture demo.
 
 M5.0 accepted via PR #64 (candidate CI 49660694964, integrated 49660915670, both jobs PASS, zero differences). M5.1 [baseline receipt](m5-blocbird-baseline.md) technical PASS per host report, maintainer acceptance proposed. M5.2 [accounting feasibility](m5-accounting-feasibility.md) first; live execution BLOCKED, no synthetic accounting substitution.
+
+M5.1 PR #65 acceptance and integrated CI PASS. M5.2a feasibility investigation complete per operator receipt; no trusted preflight established. [ADR 0007 design review](../decisions/0007-prepared-local-inference.md) proposed, E1-E5 NOT RUN. Existing Ollama unsupported behavior retained; no live execution approval.

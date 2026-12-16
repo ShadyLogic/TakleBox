@@ -1,6 +1,6 @@
 # M5.2a accounting feasibility mission
 
-Status: PROPOSED / NOT RUN. M5.1 technical PASS, M5.2 execution BLOCKED. Read ADR 0006, [baseline receipt](m5-blocbird-baseline.md), [M4 input accounting](m4-input-accounting.md), existing Ollama adapter and executor. Do not repeat full baseline. After maintainer acceptance and integrated checks, use Codex on BLOCBIRD for the following read-only investigation. No runtime code or host changes authorized by this mission.
+Status: INVESTIGATION COMPLETE per operator-supplied report, 2026-12-16 UTC. M5.1 accepted. Trusted accounting and M5.2 execution BLOCKED. E1-E5 NOT RUN. Read ADR 0006, [baseline receipt](m5-blocbird-baseline.md), [M4 input accounting](m4-input-accounting.md), existing Ollama adapter and executor. Do not repeat full baseline. After maintainer acceptance and integrated checks, use Codex on BLOCBIRD for the following read-only investigation. No runtime code or host changes authorized by this mission.
 
 ## Feasibility questions
 
@@ -13,3 +13,22 @@ Status: PROPOSED / NOT RUN. M5.1 technical PASS, M5.2 execution BLOCKED. Read AD
 ## Exit and authorization
 
 Feasibility receipt is not permission to generate or execute. Maintainer separately reviews experiment plan and authorizes any dedicated local daemon/model load or dependency change. Require actual pre-generation accounting and isolated local endpoint verified before ledger-enabled generation; retain original R10 contract and full CI. If no supported path, live execution remains BLOCKED; do not substitute configured num_ctx, manifest context, byte estimates, post-generation usage, a scripted provider or bypass path. Configuration-driven CLI, approvals, ledger inspection/recovery and credential lifecycle follow ADR 0006. No external MCP or Divebots implementation.
+
+## Sanitized feasibility receipt
+
+Source: operator-supplied M5.2a report; exact integrated dev a73d5e40e19da9b545ee4d38a28e88a1ea0bb740, tree d3f3f6f71d6e6a3fa1607fd1e2a1aed3a21b867a, [CI 49714771143](https://github.com/ShadyLogic/TakleBox/actions/runs/49714771143) PASS both jobs. Repository refs rechecked; main unchanged. No independent host probe or upstream source revalidation claimed. Retain artifact fingerprints, local model digests, raw templates, resource samples and paths privately. No repeat baseline tests, runtime edits, downloads, model loads, service changes or GitHub writes by the host assessment.
+
+| Observation | Result |
+| --- | --- |
+| Locked SDK serialization | PASS for offline wire probe, not token count; local call IDs and empty message fields can disappear in SDK encoding. Bind semantic request as well as actual body. |
+| Installed candidate model | PASS artifact integrity only; Go template and embedded GGUF template differ; mode, actual slot window and native tool behavior unverified. |
+| Ollama 0.40.21 public API | BLOCKED: inspected source has no complete pre-truncation chat count and atomic generation binding; installed binary to exact source attestation also BLOCKED. |
+| Debug render | BLOCKED: may trim before returning and does not establish final tokens or capacity; unknown flags may permit generation. Do not probe shared daemon. |
+| Internal llama.cpp b12973 count route | PASS source finding only, native chat parser/tokenizer shared; not an exposed supported Ollama API. Rendered completion path differs. Separate count and generation leave runner and rendering races. |
+| Paired tokenizer/renderer | BLOCKED: exact parity and atomic identity/window proof absent. Empirical match insufficient. |
+| Dedicated endpoint prerequisites | PASS for verified rootless namespace and storage probes only; actual daemon/cloud-disabled endpoint NOT RUN. Shared daemon unchanged. |
+| Same-runner extension | Candidate for design review only; no implementation or E1-E4 tests. |
+| Separate llama.cpp provider | Comparison only, no approved substitution or live experiment. |
+| Live inference and MCP session | NOT RUN / BLOCKED. |
+
+Source leads in operator report: [Ollama reference source](https://github.com/ollama/ollama/tree/e0e730131950d51c7a75b4381237212d9d1652e1), [prompt construction](https://github.com/ollama/ollama/blob/e0e730131950d51c7a75b4381237212d9d1652e1/server/prompt.go), [runner API](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/README.md). These identify candidate paths, not proof that installed binaries match or that accounting is supported. No R10 exception. See [proposed design review](../decisions/0007-prepared-local-inference.md).
