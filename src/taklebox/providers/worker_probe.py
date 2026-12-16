@@ -157,7 +157,7 @@ class FixtureWorker:
         # creation, descriptor transfer, model, tool or native evaluation code.
         # Require successful exit AND exact local assertions, not output alone.
         passed = self._released and self._process.returncode == 0 and raw == b"fixture-ok\n" and eof
-        self._evidence = CleanupEvidence(self._owner, True, True, True, passed, passed)
+        self._evidence = CleanupEvidence(self._owner, True, True, eof, passed, passed)
         return self._evidence
 
     def close_handles(self) -> None:
@@ -169,11 +169,18 @@ class FixtureWorker:
 def run_fixture(owner: str, directory: Path) -> None:
     """One tiny standalone C1 smoke, only inside the exact dedicated user unit.
 
+    Require a canonical directory on non-root storage; the operator must
+    verify the exact intended mount and reuse the same incident directory.
     No external executor lifetime channel yet. The trusted service main owns
     the child independently; manager fallback and owner-death tests are later
     gates. On any ambiguity, leave marker and exit nonzero for unit cleanup.
     """
-    if not directory.is_absolute() or os.geteuid() == 0:
+    if (
+        not directory.is_absolute()
+        or directory.resolve(strict=True) != directory
+        or directory.stat().st_dev == Path("/").stat().st_dev
+        or os.geteuid() == 0
+    ):
         raise ContainmentError()
     start = time.monotonic_ns()
     boot_ceiling = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 10_000_000_000

@@ -59,3 +59,7 @@ PR #77 integrated. [Library-backed worker source gate](../verification/m5-librar
 ## Current checkpoint - PR #78 and deadline decision
 
 PR #78 candidate 49867006842 and integrated 49867361011 both required jobs PASS, zero file differences; dev a958f079ddeea4ff11550b5fa50422968077307c, main unchanged. Maintainer agreed to [ADR 0010](../decisions/0010-inference-admission-deadline.md). Next: reassess library source under atomic admission and bounded late-compute contract, prepare minimal worker/proof plan and new boundary tests, no repeated source approval. E1 and M5.2b/c/d offline work PASS; no real provider qualified, E2-E4 NOT RUN, E5/M5 acceptance BLOCKED. No build/host action authorized.
+
+## M5.2a containment checkpoint (2026-12-16)
+
+ADR 0010 and PRs #80-85 integrated; exact PR #85 candidate and dev CI PASS. Synthetic session/accounting/ledger composition PASS. Operator rootless delegation and small transient unit limit readbacks PASS; [fixed containment smoke candidate](../verification/m5-worker-containment.md) requires separate exact host authorization. Actual isolation/resource enforcement, independent lifetime channel and watchdog fallback, durable reviewed recovery, native build/model parity and E2-E4 remain NOT RUN/BLOCKED; E5 and milestone acceptance/promotion BLOCKED. No new exception.

@@ -1,9 +1,10 @@
 """Offline containment policy, incident and read-only identity regressions."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -15,6 +16,7 @@ from taklebox.providers.worker_cgroup import (
     membership,
     mount_id,
 )
+from taklebox.providers.worker_child import OwnedChild
 from taklebox.providers.worker_incident import IncidentError, IncidentLease
 from taklebox.providers.worker_owner import HEARTBEAT_NS, OwnerError, OwnerWatchdog
 from taklebox.providers.worker_probe import fixture_argv
@@ -293,3 +295,106 @@ def test_suspend_ceiling_blocks_even_when_monotonic_has_not_advanced(tmp_path: P
         assert (directory / MARKER).exists()
     finally:
         lease.close()
+
+
+def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
+    """Ordinary temporary files emulate readbacks; never write real cgroups."""
+    mount = tmp_path / "mount"
+    root = mount / f"taklebox-proof-{OWNER}.service"
+    owner = root / "owner"
+    owner.mkdir(parents=True)
+    current = f"/{root.name}/owner"
+    pid = os.getpid()
+    child_pid = pid + 1
+    writes: list[tuple[str, str]] = []
+    attached = False
+
+    def put(directory: Path, fields: dict[str, str]) -> None:
+        for name, value in fields.items():
+            (directory / name).write_text(value, encoding="ascii")
+
+    put(
+        root,
+        OUTER.fields()
+        | {
+            "cgroup.type": "domain",
+            "cgroup.controllers": "cpu memory pids",
+            "cgroup.subtree_control": "",
+            "cgroup.procs": "",
+        },
+    )
+    put(owner, {"cgroup.procs": str(pid)})
+
+    def proc(path: str) -> str:
+        if path == "/proc/self/mountinfo":
+            return MOUNT
+        if path == "/proc/self/cgroup":
+            return f"0::{current}"
+        if path == f"/proc/{child_pid}/cgroup":
+            return f"0::{current[:-5] + 'worker' if attached else current}"
+        raise AssertionError("unexpected proc read")
+
+    def write(fd: int, name: str, value: str) -> None:
+        nonlocal attached
+        directory = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        assert directory in (root, root / "worker")
+        writes.append((name, value))
+        if name == "cgroup.subtree_control":
+            assert directory == root
+            value = "cpu memory pids"
+        if name == "cgroup.procs":
+            assert directory == root / "worker"
+            assert value == str(child_pid)
+            attached = True
+            put(owner, {"cgroup.procs": str(pid)})
+        put(directory, {name: value})
+
+    mkdir = os.mkdir
+
+    def make_leaf(name: str, *, dir_fd: int) -> None:
+        assert Path(os.readlink(f"/proc/self/fd/{dir_fd}")) == root
+        assert name == "worker"
+        mkdir(name, dir_fd=dir_fd)
+        put(
+            root / name,
+            {
+                "cgroup.type": "domain",
+                "cgroup.events": "populated 0",
+                "cgroup.stat": "nr_descendants 0",
+                "cgroup.procs": "",
+                "cgroup.threads": "",
+                "pids.current": "0",
+            },
+        )
+
+    child = Mock(spec=OwnedChild)
+    child.live_pid.return_value = child_pid
+    with (
+        patch("taklebox.providers.worker_cgroup._MOUNT", str(mount)),
+        patch("taklebox.providers.worker_cgroup.mount_id", return_value=42),
+        patch("taklebox.providers.worker_cgroup._proc", side_effect=proc),
+        patch("taklebox.providers.worker_cgroup._mount_match"),
+        patch("taklebox.providers.worker_cgroup.os.getxattr", return_value=b"1"),
+        patch("taklebox.providers.worker_cgroup._write", side_effect=write),
+        patch("taklebox.providers.worker_cgroup.os.mkdir", side_effect=make_leaf),
+    ):
+        scope = ExclusiveScope(OWNER)
+        try:
+            scope.create()
+            assert scope.empty()
+            put(owner, {"cgroup.procs": f"{pid}\n{child_pid}"})
+            scope.attach(child)
+            assert attached
+            assert writes[-1] == ("cgroup.procs", str(child_pid))
+            scope.kill()
+            assert writes[-1] == ("cgroup.kill", "1")
+            worker = root / "worker"
+            worker.rename(root / "old-worker")
+            mkdir(worker)
+            # Even a same-name replacement is not the pinned directory.
+            before = writes.copy()
+            with pytest.raises(ContainmentError):
+                scope.kill()
+            assert writes == before
+        finally:
+            scope.close()
