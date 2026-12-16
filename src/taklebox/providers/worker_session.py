@@ -109,6 +109,9 @@ class _Turn:
         except asyncio.CancelledError:
             self.check()
             raise SessionError() from None
+        except Exception:
+            self.check()
+            raise SessionError() from None
         self.check()
         return result
 
@@ -223,7 +226,12 @@ class WorkerSessionProvider:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        await self.close()
+        try:
+            await self.close()
+        except SessionError:
+            # Retain the sticky block, but preserve an in-flight cancellation.
+            if len(exc) != 3 or not isinstance(exc[1], asyncio.CancelledError):
+                raise
 
     def _check(self, context: OperationContext) -> None:
         task = asyncio.current_task()

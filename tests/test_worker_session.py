@@ -4,24 +4,53 @@ import asyncio
 import socket
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from taklebox.core.budget import BudgetLimits
 from taklebox.core.contracts import (
     FinishReason,
     InferenceRequest,
     InferenceResult,
+    JsonObject,
     Message,
     OperationContext,
+    ProviderInputAccounting,
+    RawToolResult,
     Role,
     TokenUsage,
+    ToolDescriptor,
+    ToolProposal,
+    ToolRef,
+)
+from taklebox.core.engine import (
+    FixtureTarget,
+    RunCancelled,
+    RunReport,
+    StopReason,
+    fixture_input_bound,
+    run_controlled,
 )
 from taklebox.core.input_accounting import AccountingError, AccountingStop, account_request
+from taklebox.core.ledger import EventKind, EventReason
+from taklebox.core.ledger_run import LedgerCoverage
+from taklebox.core.policy import (
+    ActionEffect,
+    ActionScope,
+    PolicyGrant,
+    PolicySnapshot,
+    registry_digest,
+)
+from taklebox.core.registry import ToolRegistry
+from taklebox.core.state import StateScope
 from taklebox.providers.worker_identity import RunnerIdentity, deadline_ns, semantic_worker
 from taklebox.providers.worker_session import SessionError, WorkerLease, WorkerSessionProvider
 from taklebox.providers.worker_supervision import CleanupEvidence
 from taklebox.providers.worker_transport import PrivateChannel
 from taklebox.providers.worker_wire import decode_frame, frame_body_size
+from taklebox.sqlite_state import SQLiteStateStore
 
 
 class Fixture:
@@ -264,3 +293,208 @@ def test_cleanup_fault_refuses_result_and_latches_owner() -> None:
         assert fixture.parsed == 0
 
     asyncio.run(run())
+
+
+SCHEMA = JsonObject('{"type":"object","properties":{},"additionalProperties":false}')
+REF = ToolRef("fixture", "read", SCHEMA.digest())
+REGISTRY = ToolRegistry.build((ToolDescriptor(REF, SCHEMA),))
+SCOPE = StateScope("agent", "fixture", "target")
+OBJECTIVE = "synthetic-objective"
+
+
+class LedgerFixture(Fixture):
+    def parse(self, request: InferenceRequest, tokens: tuple[int, ...]) -> InferenceResult:
+        result = super().parse(request, tokens)
+        if self.parsed == 1:
+            proposal = ToolProposal("fixture-call", REGISTRY.entries[0].alias, JsonObject())
+            return InferenceResult(request.context, FinishReason.TOOL_CALLS, proposals=(proposal,))
+        return result
+
+
+class Transport:
+    def __init__(self, fixture: Fixture) -> None:
+        self.fixture = fixture
+        self.calls = 0
+
+    async def connect(self, context: OperationContext) -> None:
+        pass
+
+    async def close(self, context: OperationContext) -> None:
+        pass
+
+    async def discover(self, context: OperationContext) -> tuple[ToolDescriptor, ...]:
+        return (ToolDescriptor(REF, SCHEMA),)
+
+    async def call(
+        self, tool: ToolRef, arguments: JsonObject, context: OperationContext
+    ) -> RawToolResult:
+        assert all(peer.closed and peer.task.done() for peer in self.fixture.leases)
+        self.calls += 1
+        return RawToolResult(context, False, structured=JsonObject())
+
+
+class LedgerRunFixture:
+    def __init__(self, store: SQLiteStateStore, fixture: Fixture) -> None:
+        self.store = store
+        self.fixture = fixture
+        self.transport = Transport(fixture)
+        self.context = context()
+        self.provider = fixture.provider(self.context)
+        self.policy = PolicySnapshot(
+            ActionScope(
+                "operator",
+                SCOPE.agent_id,
+                self.context.run_id,
+                registry_digest(REGISTRY),
+                "cfg",
+                "pol",
+                "int",
+                str(store.load(SCOPE).version),
+            ),
+            (PolicyGrant(REF, SCOPE.destination, ActionEffect.READ_ONLY, True),),
+        )
+
+    async def run(self, limits: BudgetLimits = BudgetLimits(max_output_tokens=2)) -> RunReport:
+        async with self.provider:
+            return await run_controlled(
+                self.provider,
+                FixtureTarget(SCOPE.server_id, SCOPE.destination, self.transport),
+                lambda: (self.policy, REGISTRY),
+                OBJECTIVE,
+                self.context,
+                limits,
+                input_bound=fixture_input_bound,
+                ledger_store=self.store,
+            )
+
+
+def test_ledger_dispatch_after_clean_then_fresh_turn(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture()
+        runner = LedgerRunFixture(store, fixture)
+        report = await runner.run()
+        assert report.stop == StopReason.COMPLETE
+        assert report.ledger_coverage == LedgerCoverage.STOPPED
+        assert runner.transport.calls == 1
+        assert len(fixture.leases) == 2
+        assert fixture.parsed == 2
+        assert fixture.requests[-1].messages[-1].role == Role.TOOL
+        assert all(peer.closed and peer.evaluations == 1 for peer in fixture.leases)
+        assert report.budget is not None
+        assert report.budget.reserved_input_tokens == 2 * len(OBJECTIVE)
+        assert report.budget.reserved_output_tokens == 4
+        assert store.unresolved(SCOPE) == ()
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
+
+
+def test_ledger_stale_policy_disposes_before_consume(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture()
+        runner = LedgerRunFixture(store, fixture)
+        account = runner.provider.account_input
+
+        async def change(value: InferenceRequest) -> ProviderInputAccounting:
+            evidence = await account(value)
+            runner.policy = replace(runner.policy, grants=())
+            return evidence
+
+        with patch.object(runner.provider, "account_input", side_effect=change):
+            report = await runner.run()
+        assert report.stop == StopReason.DENIED
+        assert runner.transport.calls == fixture.parsed == fixture.leases[0].evaluations == 0
+        assert fixture.leases[0].closed
+        assert store.query_ledger_events(SCOPE, "run")[-1].reason == EventReason.STALE
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
+
+
+def test_ledger_budget_refusal_disposes_without_evaluation(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture()
+        runner = LedgerRunFixture(store, fixture)
+        report = await runner.run(BudgetLimits(max_total_tokens=2, max_output_tokens=2))
+        assert report.stop == StopReason.LIMIT
+        assert runner.transport.calls == fixture.parsed == fixture.leases[0].evaluations == 0
+        assert fixture.leases[0].closed
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
+
+
+def test_ledger_expired_result_never_dispatches_or_refunds(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture(hold_result=True)
+        runner = LedgerRunFixture(store, fixture)
+        report = await runner.run(BudgetLimits(max_output_tokens=2, request_timeout=1))
+        assert report.stop == StopReason.TIMEOUT
+        assert fixture.leases[0].evaluations == 1
+        assert fixture.leases[0].closed
+        assert runner.transport.calls == fixture.parsed == 0
+        assert report.budget is not None
+        assert report.budget.reserved_input_tokens == len(OBJECTIVE)
+        assert report.budget.reserved_output_tokens == 2
+        events = store.query_ledger_events(SCOPE, "run")
+        assert EventKind.PROPOSED not in {event.kind for event in events}
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
+
+
+def test_ledger_cancel_after_consume_never_dispatches_or_refunds(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture(hold_result=True)
+        runner = LedgerRunFixture(store, fixture)
+        task = asyncio.create_task(runner.run())
+        await asyncio.wait_for(fixture.evaluated.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(RunCancelled) as caught:
+            await task
+        assert caught.value.report.stop == StopReason.CANCELLED
+        assert fixture.leases[0].evaluations == 1
+        assert fixture.leases[0].closed
+        assert runner.transport.calls == fixture.parsed == 0
+        assert caught.value.report.budget is not None
+        assert caught.value.report.budget.reserved_input_tokens == len(OBJECTIVE)
+        assert caught.value.report.budget.reserved_output_tokens == 2
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
+
+
+def test_ledger_cleanup_failure_blocks_before_parser_or_dispatch(tmp_path: Path) -> None:
+    async def run(store: SQLiteStateStore) -> None:
+        fixture = LedgerFixture(cleanup_failure=True)
+        runner = LedgerRunFixture(store, fixture)
+        with pytest.raises(SessionError):
+            await runner.run()
+        assert runner.provider.blocked
+        assert fixture.leases[0].evaluations == 1
+        assert fixture.leases[0].closed
+        assert runner.transport.calls == fixture.parsed == 0
+        events = store.query_ledger_events(SCOPE, "run")
+        assert events[-1].kind == EventKind.RUN_STOPPED
+        assert EventKind.PROPOSED not in {event.kind for event in events}
+
+    store = SQLiteStateStore(tmp_path / "ledger.sqlite3")
+    try:
+        asyncio.run(run(store))
+    finally:
+        store.close()
