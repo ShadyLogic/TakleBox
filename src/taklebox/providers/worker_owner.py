@@ -97,18 +97,22 @@ class OwnerWatchdog:
         if self._finalized:
             return CleanupState.CLEAN
         now = self._clock()
-        if self._boottime() >= self._boot_ceiling:
+        boot_now = self._boottime()
+        if boot_now >= self._boot_ceiling:
             # Monotonic may have stopped across suspend. No claim of timely
             # cleanup; block and require manager fallback/reconciliation.
             self.supervisor.stop(min(now, self._work_deadline))
             self._blocked = True
             return CleanupState.BLOCKED
-        if self.supervisor.state == CleanupState.ACTIVE and now >= self._heartbeat_deadline:
-            self.supervisor.stop(self._heartbeat_deadline)
+        if self.supervisor.state == CleanupState.ACTIVE:
+            if now >= self._heartbeat_deadline:
+                self.supervisor.stop(self._heartbeat_deadline)
+            elif boot_now >= self._boot_ceiling - MAX_CLEANUP_NS:
+                self.supervisor.stop()
         state = self.supervisor.poll()
         if state == CleanupState.CLEAN and not self._finalized:
             evidence = self.supervisor.clean_evidence
-            if evidence is None:
+            if evidence is None or self._boottime() >= self._boot_ceiling:
                 self._blocked = True
                 return CleanupState.BLOCKED
             try:

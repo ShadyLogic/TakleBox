@@ -389,7 +389,7 @@ def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
             scope.kill()
             assert writes[-1] == ("cgroup.kill", "1")
             worker = root / "worker"
-            worker.rename(root / "old-worker")
+            worker.rename(tmp_path / "old-worker")
             mkdir(worker)
             # Even a same-name replacement is not the pinned directory.
             before = writes.copy()
@@ -398,3 +398,19 @@ def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
             assert writes == before
         finally:
             scope.close()
+
+
+def test_suspend_reserves_final_five_seconds_for_cleanup(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        clock, driver = Clock(), Driver()
+        owner = watchdog(lease, driver, clock)
+        clock.boot += 10_000_000_000
+        assert owner.poll() == CleanupState.ABORT
+        assert driver.events == ["results", "transport", "abort"]
+        with pytest.raises(OwnerError):
+            owner.heartbeat()
+        assert (directory / MARKER).exists()
+    finally:
+        lease.close()

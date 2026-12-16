@@ -106,11 +106,14 @@ class FixtureWorker:
         self._released = False
         self._evidence: CleanupEvidence | None = None
 
-    def release(self, deadline_ns: int) -> None:
+    def release(self, deadline_ns: int, boot_work_deadline: int) -> None:
         if self._released or self._process.stdin is None:
             raise ContainmentError()
         self._scope.attach(self._child)
-        if time.monotonic_ns() >= deadline_ns:
+        if (
+            time.monotonic_ns() >= deadline_ns
+            or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_work_deadline
+        ):
             raise ContainmentError()
         self._released = True
         if self._process.stdin.write(b"R") != 1:
@@ -214,11 +217,14 @@ def run_fixture(owner: str, directory: Path) -> None:
                 try:
                     if time.monotonic_ns() >= work_deadline:
                         raise ContainmentError()
-                    worker.release(work_deadline)
+                    worker.release(work_deadline, boot_ceiling - 5_000_000_000)
                     while True:
-                        if time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_ceiling:
+                        boot_now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                        if boot_now >= boot_ceiling:
                             raise ContainmentError()
-                        if supervisor.state == CleanupState.ACTIVE and worker.leader_exited():
+                        if supervisor.state == CleanupState.ACTIVE and (
+                            boot_now >= boot_ceiling - 5_000_000_000 or worker.leader_exited()
+                        ):
                             supervisor.stop()
                         state = supervisor.poll()
                         if state == CleanupState.BLOCKED:
