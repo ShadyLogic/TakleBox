@@ -28,3 +28,5 @@ Status as of 2026-12-15: Phase 0 recorded; [M0 accepted and promoted](../verific
 
 ## Next action
 M5.1 PR #65 accepted and verified. [M5.2a feasibility investigation](../verification/m5-accounting-feasibility.md) complete, no supported accounting mechanism established. Review [ADR 0007](../decisions/0007-prepared-local-inference.md) for a same-runner design study only; no fork, source build, model load or live generation authorized. Independent M5.2b/c offline operator work may follow the feasibility decision without enabling live execution. No external MCP, real credentials or deployment.
+
+Independent operator work: [M5.2c offline replay CLI](../verification/m5-offline-replay-cli.md) candidate, ahead of remaining live-gated M5.2 work. ADR 0007 design review authorized via PR #66; accounting and live execution remain BLOCKED.

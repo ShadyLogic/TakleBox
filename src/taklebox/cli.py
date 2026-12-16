@@ -1,9 +1,11 @@
-"""Operator CLI: validate, explicit loopback discovery, offline fixture demo."""
+"""Operator CLI: validate, loopback discovery, offline demo and replay."""
 
 import argparse
 import asyncio
 import json
 import logging
+import os
+import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -57,10 +59,33 @@ async def _discover(path: Path, server_id: str) -> dict[str, object]:
     }
 
 
+def _replay(path: Path) -> str:
+    """Read a bounded canonical export from an operator-selected regular file."""
+    from taklebox.core.ledger import MAX_EXPORT_BYTES
+    from taklebox.replay import replay_export
+
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("invalid replay input")
+    # Reject final-component links and avoid blocking on a substituted FIFO.
+    # The operator must supply a trusted, quiescent local directory/file.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= MAX_EXPORT_BYTES:
+            raise ValueError("invalid replay input")
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            encoded = source.read(MAX_EXPORT_BYTES + 1)
+        if len(encoded) != info.st_size or len(encoded) > MAX_EXPORT_BYTES:
+            raise ValueError("invalid replay input")
+    finally:
+        os.close(fd)
+    return replay_export(encoded.decode("ascii")).report
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Return 0 for success, 1 for runtime failure, 2 for usage errors."""
     parser = argparse.ArgumentParser(
-        prog="taklebox", description="Local-first MCP harness (M1 fixture runtime)."
+        prog="taklebox", description="Local-first MCP harness (offline operator tools)."
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command")
@@ -70,6 +95,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     discover.add_argument("config", type=Path)
     discover.add_argument("--server", required=True, help="Explicit configured server ID")
     commands.add_parser("demo", help="Run the built-in offline synthetic agent fixture")
+    replay = commands.add_parser("replay", help="Replay a canonical local run export offline")
+    replay.add_argument("export", type=Path)
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
@@ -91,6 +118,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         elif args.command == "discover":
             output = asyncio.run(_discover(args.config, args.server))
+        elif args.command == "replay":
+            print(_replay(args.export))
+            return 0
         else:
             from taklebox.demo import run_demo
 
