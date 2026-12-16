@@ -22,6 +22,7 @@ def spawn_fixture() -> subprocess.Popen[bytes]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         close_fds=True,
+        env={},
     )
 
 
@@ -217,3 +218,17 @@ def test_cancelled_watcher_starts_disposal_without_renewal() -> None:
         assert await watch_cleanup(supervisor) == CleanupState.BLOCKED
 
     asyncio.run(run())
+
+
+def test_normal_exit_is_observed_and_reaped_without_signaling() -> None:
+    process = spawn_fixture()
+    child: OwnedChild | None = None
+    try:
+        child = OwnedChild(process)
+        assert process.stdin is not None
+        process.stdin.close()
+        reap_bounded(child)
+        assert process.returncode == 0
+        child.close()
+    finally:
+        finish_fixture(process, child)

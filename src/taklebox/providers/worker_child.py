@@ -28,7 +28,7 @@ class OwnedChild:
         self._reaped = False
         self._closed = False
         try:
-            self._fd = os.pidfd_open(process.pid, os.PIDFD_NONBLOCK)
+            self._fd = os.pidfd_open(process.pid)
         except (AttributeError, OSError):
             raise ChildEvidenceError() from None
         try:
