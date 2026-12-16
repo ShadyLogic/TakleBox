@@ -256,3 +256,30 @@ def test_cancel_frame_and_malformed_frame_fail_closed() -> None:
     with pytest.raises(FrameError):
         fixture.worker.handle(consume_frame(ticket))
     assert fixture.evaluations == []
+
+
+def test_out_of_band_cancel_prevents_further_render() -> None:
+    fixture = Fixture()
+    fixture.worker.cancel()
+    with pytest.raises(FrameError):
+        fixture.worker.handle(prepare_frame("x"))
+    assert fixture.renders == 0
+    assert fixture.evaluations == []
+
+
+def test_callback_cancellation_poisoning_preserves_cancellation() -> None:
+    clock = Clock()
+
+    def render(request: JsonMapping) -> tuple[int, ...]:
+        raise asyncio.CancelledError
+
+    def evaluate(
+        tokens: tuple[int, ...], reserve: int, abort: Callable[[], bool]
+    ) -> tuple[int, ...]:
+        pytest.fail("refused preparation evaluated")
+
+    worker = WorkerBoundary(RUNNER, DEADLINE, 8, 2, render, evaluate, clock=clock)
+    with pytest.raises(asyncio.CancelledError):
+        worker.handle(prepare_frame("x"))
+    with pytest.raises(FrameError):
+        worker.handle(prepare_frame("x"))

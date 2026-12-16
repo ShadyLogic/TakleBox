@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from threading import Lock
+from threading import Event, Lock
 from typing import cast
 
 from taklebox.core.contracts import JsonMapping, JsonValue
@@ -51,9 +51,11 @@ class WorkerBoundary:
         self._evaluate = evaluate
         self._clock = clock
         self._serial = Lock()
+        self._cancelled = Event()
         self._terminal = False
 
     def cancel(self) -> None:
+        self._cancelled.set()
         self._gate.cancel()
 
     def handle(self, frame: bytes) -> bytes:
@@ -61,7 +63,7 @@ class WorkerBoundary:
             self.cancel()
             raise FrameError()
         try:
-            if self._terminal or self._clock() >= self._deadline:
+            if self._terminal or self._cancelled.is_set() or self._clock() >= self._deadline:
                 raise FrameError()
             message = decode_frame(frame)
             kind = message["kind"]
@@ -97,6 +99,10 @@ class WorkerBoundary:
             self._terminal = True
             self.cancel()
             raise FrameError() from None
+        except BaseException:
+            self._terminal = True
+            self.cancel()
+            raise
         finally:
             self._serial.release()
 
