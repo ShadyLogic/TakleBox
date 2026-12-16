@@ -4,7 +4,12 @@ import time
 from collections.abc import Callable
 
 from taklebox.providers.worker_incident import IncidentLease
-from taklebox.providers.worker_supervision import CleanupState, CleanupSupervisor, OwnedWorker
+from taklebox.providers.worker_supervision import (
+    MAX_CLEANUP_NS,
+    CleanupState,
+    CleanupSupervisor,
+    OwnedWorker,
+)
 
 HEARTBEAT_NS = 500_000_000
 MAX_SESSION_NS = 900_000_000_000
@@ -43,14 +48,14 @@ class OwnerWatchdog:
         start = clock()
         boot_start = self._boottime()
         if (
-            not 0 < start < work_deadline_ns <= session_deadline_ns
+            not 0 < start < work_deadline_ns <= session_deadline_ns - MAX_CLEANUP_NS
             or session_deadline_ns - start > MAX_SESSION_NS
         ):
             raise OwnerError()
         self._boot_ceiling = boot_start + session_deadline_ns - start
+        self._last_heartbeat = start
         self._heartbeat_deadline = min(start + HEARTBEAT_NS, work_deadline_ns)
         self._work_deadline = work_deadline_ns
-        self._session_deadline = session_deadline_ns
         self.supervisor = CleanupSupervisor(
             lease.owner,
             work_deadline_ns,
@@ -75,13 +80,13 @@ class OwnerWatchdog:
         if now >= self._heartbeat_deadline:
             self.supervisor.stop(self._heartbeat_deadline)
             raise OwnerError()
+        self._last_heartbeat = now
         self._heartbeat_deadline = min(now + HEARTBEAT_NS, self._work_deadline)
 
     def lost_executor(self) -> None:
         # Last heartbeat is a conservative lower bound on disconnect time.
         now = self._clock()
-        trigger = min(now, self._heartbeat_deadline - HEARTBEAT_NS)
-        self.supervisor.stop(max(1, trigger))
+        self.supervisor.stop(min(now, self._last_heartbeat))
 
     def stop(self) -> None:
         self.supervisor.stop()
@@ -89,6 +94,8 @@ class OwnerWatchdog:
     def poll(self) -> CleanupState:
         if self._blocked:
             return CleanupState.BLOCKED
+        if self._finalized:
+            return CleanupState.CLEAN
         now = self._clock()
         if self._boottime() >= self._boot_ceiling:
             # Monotonic may have stopped across suspend. No claim of timely
@@ -96,10 +103,7 @@ class OwnerWatchdog:
             self.supervisor.stop(min(now, self._work_deadline))
             self._blocked = True
             return CleanupState.BLOCKED
-        if (
-            self.supervisor.state == CleanupState.ACTIVE
-            and now >= self._heartbeat_deadline
-        ):
+        if self.supervisor.state == CleanupState.ACTIVE and now >= self._heartbeat_deadline:
             self.supervisor.stop(self._heartbeat_deadline)
         state = self.supervisor.poll()
         if state == CleanupState.CLEAN and not self._finalized:
@@ -108,7 +112,9 @@ class OwnerWatchdog:
                 self._blocked = True
                 return CleanupState.BLOCKED
             try:
-                self._lease.resolve(evidence, self.supervisor.cleanup_deadline_ns, clock=self._clock)
+                self._lease.resolve(
+                    evidence, self.supervisor.cleanup_deadline_ns, clock=self._clock
+                )
             except Exception:
                 self._blocked = True
                 return CleanupState.BLOCKED
