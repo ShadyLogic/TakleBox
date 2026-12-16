@@ -43,6 +43,17 @@ class OwnedChild:
     def reaped(self) -> bool:
         return self._reaped
 
+    def live_pid(self) -> int:
+        """Return only the live, unreaped direct child pinned by this owner."""
+        if self._reaped or self._closed or self._process.returncode is not None:
+            raise ChildEvidenceError()
+        try:
+            if os.waitid(os.P_PIDFD, self._fd, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                raise ChildEvidenceError()
+        except (AttributeError, OSError):
+            raise ChildEvidenceError() from None
+        return self._process.pid
+
     def _signal(self, sig: signal.Signals) -> None:
         if self._reaped:
             return
