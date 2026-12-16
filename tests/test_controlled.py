@@ -1103,7 +1103,7 @@ class CaptureControlledTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.02)
                 return await super().generate(request)
 
-        self.provider = CaptureProvider((capture, use))
+        self.provider: Provider = CaptureProvider((capture, use))
 
     def classify(self, action: EffectiveAction, raw: RawToolResult) -> ApplicationObservation:
         self.assertEqual(action.ref, REF)
@@ -1721,9 +1721,9 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
                 self.reviews.clear()
                 run = f"reviewed-{label}"
 
-                def current() -> tuple[PolicySnapshot, ToolRegistry]:
+                def current(run_id: str = run) -> tuple[PolicySnapshot, ToolRegistry]:
                     policy, registry = self.current()
-                    return replace(policy, scope=replace(policy.scope, run_id=run)), registry
+                    return replace(policy, scope=replace(policy.scope, run_id=run_id)), registry
 
                 self.report = await run_controlled(
                     self.provider,
