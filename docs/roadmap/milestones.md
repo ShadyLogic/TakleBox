@@ -36,3 +36,16 @@ M5.2c replay and [ledger inspection/export CLI](../verification/m5-ledger-cli.md
 PR #70 E1 synthetic contract coverage PASS; restricted llama.cpp source gate pending, E2-E5 NOT RUN and real inference BLOCKED. [M5.2c recovery/reconciliation](../verification/m5-recovery-cli-plan.md) PRs #71-72 verified, completing independent offline operator commands. [M5.2d credential lifecycle](../verification/m5-credential-lifecycle.md) design and composed operator-boundary regression candidate; no durable credential backend or real credential authorization. M5.2b supervised configuration/approval composition and M5.2e actual local session remain open; M5.3/M5.4 blocked on local qualification.
 
 M5.2d offline lifecycle and operator-boundary regression PR #73 verified. [M5.2b supervised fixture rehearsal](../verification/m5-supervised-fixture.md) candidate uses explicit synthetic-only configuration, bounded per-action terminal approval and a fresh local ledger. No actual provider/MCP connection, no real execution qualification. E2-E5 NOT RUN.
+
+## Current M5.2 checkpoint (2026-12-16)
+
+| Gate | Evidence and status |
+| --- | --- |
+| M5.2a / E1 | PASS planned synthetic coverage, PRs #69-70; no qualified real provider. |
+| M5.2a / E2-E4 | NOT RUN; source lead indicates E4 admission/expiry mechanism BLOCKED. See [restricted proof plan](../verification/m5-llama-cpp-proof-plan.md). |
+| M5.2b | PASS offline supervised rehearsal PR #74; actual provider/MCP composition and BLOCBIRD terminal usability NOT RUN. |
+| M5.2c | PASS offline replay, inspection/export, recovery and reviewed reconciliation PRs #67-68 and #71-72. |
+| M5.2d | PASS offline credential lifecycle regression PR #73; durable credential backend or domain recovery and real credential readiness BLOCKED. |
+| M5.2e / E5 | BLOCKED; separately authorized live session only after applicable gates. |
+
+Next decision: resolve the pinned standalone backend's source admission/expiry gate before approving any acquisition, build, model staging or launch. No repeat of the accepted ADR 0007 design review or M5.1 baseline; use already available source if independently verifiable. If no supported atomic same-runner consume and pre-evaluation expiry exists, stop the candidate at the source gate. See [source-only stop/go scope](../verification/m5-llama-cpp-proof-plan.md). Full public-history exposure audit and remediation remain outstanding before real credential use. No new exception; M5 acceptance and promotion BLOCKED.
