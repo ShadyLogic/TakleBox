@@ -68,3 +68,5 @@ M5.0 accepted via PR #64 (candidate CI 49660694964, integrated 49660915670, both
 M5.1 PR #65 acceptance and integrated CI PASS. M5.2a feasibility investigation complete per operator receipt; no trusted preflight established. [ADR 0007 design review](../decisions/0007-prepared-local-inference.md) proposed, E1-E5 NOT RUN. Existing Ollama unsupported behavior retained; no live execution approval.
 
 M5.2c offline [replay CLI](m5-offline-replay-cli.md) candidate: same validated historical report, bounded regular-file input, no database/recovery/provider/dispatch access. This independent operator increment precedes live accounting implementation; remaining CLI inspection/export, recovery and M5.2b/d/e NOT RUN.
+
+M5.2c replay CLI PR #67 integrated and verified; 281 tests and 448 subtests. [Ledger inspection/export CLI](m5-ledger-cli.md) candidate uses existing historical validator and read-only v3 opening, create-only private export. Recovery/reconciliation and live execution NOT RUN.
