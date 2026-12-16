@@ -780,3 +780,188 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(provider.ready)
         finally:
             provider.close()
+
+    async def test_prepared_repack_discards_abandoned_candidate(self) -> None:
+        await self._assert_prepared_repack(fail_repack=False)
+
+    async def test_prepared_repack_failure_discards_replacement(self) -> None:
+        await self._assert_prepared_repack(fail_repack=True)
+
+    async def _assert_prepared_repack(self, *, fail_repack: bool) -> None:
+        second = ToolProposal("next", ALIAS, JsonObject())
+
+        class RepackingProvider(PreparedProvider):
+            async def account_input(
+                self, request: InferenceRequest
+            ) -> ProviderInputAccounting | None:
+                if len(self.requests) == 1:
+                    self.window = self.bound(request) + request.token_budget
+                evidence = await super().account_input(request)
+                if fail_repack and len(self.requests) == 2 and len(self.accounted) > 3:
+                    raise RuntimeError("untrusted-repack-canary")
+                return evidence
+
+            async def generate(self, request: InferenceRequest) -> InferenceResult:
+                await asyncio.sleep(0.01)
+                result = await super().generate(request)
+                if len(self.requests) == 2:
+                    return InferenceResult(
+                        request.context,
+                        FinishReason.TOOL_CALLS,
+                        proposals=(second,),
+                    )
+                return result
+
+        provider = RepackingProvider()
+        transport = Transport()
+        limits = BudgetLimits(max_output_tokens=64, min_dispatch_interval=0.001)
+        report = await self._run_prepared(provider, transport, limits=limits)
+        self.assertEqual(report.stop, StopReason.PROVIDER if fail_repack else StopReason.COMPLETE)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(transport.calls, 2)
+        self.assertEqual(provider.sends, 2 if fail_repack else 3)
+        self.assertEqual(provider.evaluations, provider.sends)
+        self.assertEqual(len(provider.accounted), 4)
+        self.assertEqual(provider.discarded, 2 if fail_repack else 1)
+        self.assertTrue(provider.closed)
+        self.assertFalse(provider.busy)
+        self.assertIsNone(provider.ready)
+        self.assertIs(provider.requests[0], provider.accounted[0])
+        self.assertIs(provider.requests[1], provider.accounted[1])
+        abandoned, replacement = provider.accounted[-2:]
+        self.assertEqual(abandoned.context, replacement.context)
+        self.assertGreater(len(abandoned.messages), len(replacement.messages))
+        self.assertEqual(replacement.messages[-1].tool_call_id, second.call_id)
+        self.assertFalse(any(sent is abandoned for sent in provider.requests))
+        if not fail_repack:
+            self.assertIs(provider.requests[-1], replacement)
+            self.assertEqual(report.omitted_context_sources, (1,))
+        else:
+            self.assertFalse(any(sent is replacement for sent in provider.requests))
+        assert report.budget is not None
+        self.assertEqual(
+            report.budget.reserved_input_tokens,
+            sum(provider.bound(request) for request in provider.requests),
+        )
+        self.assertEqual(report.budget.reserved_output_tokens, provider.sends * 64)
+        replay = replay_export(self.store.export_ledger_run(SCOPE, "run"))
+        self.assertEqual(replay.snapshot, self.store.load(SCOPE))
+        self.assertNotIn("canary", replay.report)
+
+    async def test_prepared_unsupported_evidence_disposes_without_send(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        account = provider.account_input
+
+        async def unsupported(request: InferenceRequest) -> None:
+            await account(request)
+
+        with patch.object(provider, "account_input", side_effect=unsupported):
+            report = await self._run_prepared(provider, transport)
+        self.assertEqual(report.stop, StopReason.PROVIDER)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 0)
+        self.assertEqual(provider.evaluations, 0)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 1)
+        self.assertTrue(provider.closed)
+        self.assertIsNone(provider.ready)
+
+    async def test_prepared_mandatory_overflow_disposes_without_send(self) -> None:
+        provider = PreparedProvider()
+        provider.window = 1
+        transport = Transport()
+        report = await self._run_prepared(provider, transport)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 0)
+        self.assertEqual(provider.evaluations, 0)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 1)
+        self.assertTrue(provider.closed)
+        self.assertIsNone(provider.ready)
+
+    async def test_prepared_cancellation_after_preparation(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        account = provider.account_input
+        entered = asyncio.Event()
+
+        async def hold(request: InferenceRequest) -> ProviderInputAccounting | None:
+            evidence = await account(request)
+            entered.set()
+            await asyncio.sleep(10)
+            return evidence
+
+        with patch.object(provider, "account_input", side_effect=hold):
+            task = asyncio.create_task(self._run_prepared(provider, transport))
+            await asyncio.wait_for(entered.wait(), 1)
+            self.assertIsNotNone(provider.ready)
+            task.cancel()
+            with self.assertRaises(RunCancelled) as caught:
+                await task
+        self.assertEqual(caught.exception.report.stop, StopReason.CANCELLED)
+        self.assertEqual(provider.sends, 0)
+        self.assertEqual(provider.evaluations, 0)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 1)
+        self.assertTrue(provider.closed)
+        self.assertIsNone(provider.ready)
+
+    async def test_prepared_failure_after_consumption_never_refunds_or_dispatches(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        limits = BudgetLimits(max_output_tokens=64)
+        with patch.object(
+            Provider, "generate", side_effect=RuntimeError("untrusted-generation-canary")
+        ):
+            report = await self._run_prepared(provider, transport, limits=limits)
+        self.assertEqual(report.stop, StopReason.PROVIDER)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 1)
+        self.assertEqual(provider.evaluations, 1)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 0)
+        self.assertTrue(provider.closed)
+        self.assertFalse(provider.busy)
+        self.assertIsNone(provider.ready)
+        assert report.budget is not None
+        self.assertEqual(report.budget.reserved_input_tokens, provider.bound(provider.accounted[0]))
+        self.assertEqual(report.budget.reserved_output_tokens, 64)
+        events = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(events[-2].kind, EventKind.PROVIDER_FAILED)
+        self.assertNotIn(b"canary", self.path.read_bytes())
+
+    async def test_prepared_cancellation_after_consumption_never_dispatches(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        entered = asyncio.Event()
+
+        async def hold(request: InferenceRequest) -> InferenceResult:
+            entered.set()
+            await asyncio.sleep(10)
+            return InferenceResult(request.context, FinishReason.STOP)
+
+        with patch.object(Provider, "generate", side_effect=hold):
+            task = asyncio.create_task(
+                self._run_prepared(provider, transport, limits=BudgetLimits(max_output_tokens=64))
+            )
+            await asyncio.wait_for(entered.wait(), 1)
+            self.assertIsNone(provider.ready)
+            self.assertTrue(provider.busy)
+            task.cancel()
+            with self.assertRaises(RunCancelled) as caught:
+                await task
+        report = caught.exception.report
+        self.assertEqual(report.stop, StopReason.CANCELLED)
+        self.assertEqual(provider.sends, 1)
+        self.assertEqual(provider.evaluations, 1)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 0)
+        self.assertTrue(provider.closed)
+        self.assertFalse(provider.busy)
+        self.assertIsNone(provider.ready)
+        assert report.budget is not None
+        self.assertEqual(report.budget.reserved_input_tokens, provider.bound(provider.accounted[0]))
+        self.assertEqual(report.budget.reserved_output_tokens, 64)
+
