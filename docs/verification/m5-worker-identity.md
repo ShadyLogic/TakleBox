@@ -17,3 +17,7 @@ No new host operation authorized. Before implementing a mutating cgroup driver, 
 ## Verification
 
 Tests cover semantic roundtrip and detached copies, mutation of request components and runner fields, conservative deadline floor and invalid ranges, malformed fields and unpaired history, exact prepared reply and overflow/repack/stale sequence refusal. Local locked checks NOT RUN; exact hosted CI required. No production registration, executor, dependency/lock/schema/workflow or host changes. E2-E4 experiments NOT RUN, E5 BLOCKED; native artifact/build/model operations require separate authorization. Full containment, owner lifecycle/persisted block, public-history audit and maintenance ownership outstanding.
+
+## PR #84 integrated receipt
+
+Candidate 4a0221dea5fcc28262b1af20240bdc3b5a5cbc1b and dev 08ff1668bf597697307126457430d3842f9c027c, [candidate CI](https://github.com/ShadyLogic/TakleBox/actions/runs/49899847377) and [integrated CI](https://github.com/ShadyLogic/TakleBox/actions/runs/49901523583) PASS both jobs, zero file differences, main unchanged. [Worker session composition](m5-worker-session.md) continues the proof.
