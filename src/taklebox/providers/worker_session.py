@@ -1,6 +1,7 @@
 """Offline run-owned worker adapter; not registered as a live inference provider."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol, Self
@@ -43,6 +44,15 @@ class WorkerLease:
     window: int
     channel: WorkerChannel
     driver: OwnedWorker
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.runner_digest) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", self.runner_digest) is None
+            or type(self.window) is not int
+            or not 1 <= self.window <= MAX_WINDOW
+        ):
+            raise SessionError()
 
 
 class _Turn:
@@ -140,11 +150,12 @@ class _Turn:
             raise SessionError()
         self.ready = None
         self.ticket = None
-        self.result_gate = ClientResultGate(ticket, clock=self.clock)
+        gate = ClientResultGate(ticket, clock=self.clock)
+        self.result_gate = gate
         response = await self.exchange(
             {"kind": "consume", "version": VERSION, "ticket": ticket_fields(ticket)}
         )
-        tokens = self.result_gate.accept(encode_frame(response))
+        tokens = gate.accept(encode_frame(response))
         self.check()
         return ticket, tokens
 
@@ -184,6 +195,7 @@ class WorkerSessionProvider:
         factory: Callable[[InferenceRequest], WorkerLease],
         parse: Callable[[InferenceRequest, tuple[int, ...]], InferenceResult],
     ) -> None:
+        deadline_ns(context.deadline)
         self._context = context
         self._factory = factory
         self._parse = parse
@@ -202,8 +214,11 @@ class WorkerSessionProvider:
     async def __aenter__(self) -> Self:
         if self._entered or self._closed:
             raise SessionError()
-        if asyncio.get_running_loop().time() >= self._context.deadline:
+        remaining = self._context.deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
             raise TimeoutError
+        if remaining > 900:
+            raise SessionError()
         self._entered = True
         return self
 
@@ -269,16 +284,20 @@ class WorkerSessionProvider:
                 if request.context.correlation_id in self._turns:
                     raise SessionError()
                 self._turns.add(request.context.correlation_id)
-                lease = self._factory(request)
-                self._active = _Turn(request, lease, self._context.deadline)
-                if (
-                    lease.runner_digest in self._used
-                    or type(lease.window) is not int
-                    or not 1 <= lease.window <= MAX_WINDOW
-                ):
+                try:
+                    lease = self._factory(request)
+                    self._active = _Turn(request, lease, self._context.deadline)
+                except BaseException:
+                    # Factory owns partial acquisition failures. Never retry.
+                    self._blocked = True
+                    raise
+                if lease.runner_digest in self._used:
                     raise SessionError()
                 self._used.add(lease.runner_digest)
-            return await self._active.account(request)
+            turn = self._active
+            if turn is None:
+                raise SessionError()
+            return await turn.account(request)
         except BaseException:
             self._closed = True
             await self._dispose()
