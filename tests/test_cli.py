@@ -347,3 +347,114 @@ def test_ledger_inspection_refuses_writes() -> None:
             else:
                 raise AssertionError("inspection store accepted write")
         assert path.read_bytes() == before
+
+
+def _recovery_args(path: Path, backup: Path) -> tuple[str, ...]:
+    return (
+        *_ledger_args(path, "recover")[:-2],
+        "--backup-dir",
+        str(backup),
+        "--confirm-exclusive",
+        "--apply",
+    )
+
+
+def test_ledger_recover_clean_scope_and_explicit_authorization() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "state.sqlite3"
+        _ledger_database(path)
+        before = path.read_bytes()
+        backup = root / "backup"
+        args = _recovery_args(path, backup)
+        for incomplete in (args[:-1], (*args[:-2], args[-1])):
+            result = invoke(*incomplete)
+            assert result.returncode == 2
+            assert not backup.exists()
+            assert path.read_bytes() == before
+        result = invoke(*args)
+        assert result.returncode == 0
+        assert not result.stderr
+        assert json.loads(result.stdout) == {
+            "backup_verified": True,
+            "newly_recovered_unknown": 0,
+            "unresolved": 0,
+            "scope_blocked": False,
+            "execution_enabled": False,
+        }
+        assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+        for name in ("backup.sqlite3", "manifest.json"):
+            assert stat.S_IMODE((backup / name).stat().st_mode) == 0o600
+        assert path.read_bytes() == before
+        result = invoke(*args)
+        assert result.returncode == 1
+        assert result.stderr == "taklebox: operation failed\n"
+        assert not result.stdout
+        assert path.read_bytes() == before
+
+
+def test_ledger_recovery_refuses_unsafe_sources_and_wrong_scope() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "state.sqlite3"
+        _ledger_database(path)
+        before = path.read_bytes()
+        backup = root / "backup"
+        missing = root / "missing"
+        malformed = root / "malformed"
+        malformed.write_bytes(b"synthetic" * 100)
+        link = root / "link"
+        link.symlink_to(path)
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+        oversized = root / "oversized"
+        with oversized.open("wb") as target:
+            target.truncate(MAX_INSPECTION_BYTES + 1)
+        legacy = root / "legacy.sqlite3"
+        legacy_v2 = root / "legacy-v2.sqlite3"
+        for source, schema, version in ((legacy, _SCHEMA_V1, 1), (legacy_v2, _SCHEMA_V2, 2)):
+            with closing(sqlite3.connect(source)) as db, db:
+                for statement in schema.values():
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {version}")
+        wal = root / "wal.sqlite3"
+        _ledger_database(wal)
+        with closing(sqlite3.connect(wal)) as db:
+            assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        originals = {source: source.read_bytes() for source in (legacy, legacy_v2, wal, malformed)}
+        for source in (missing, malformed, link, fifo, oversized, legacy, legacy_v2, wal, root):
+            result = invoke(*_recovery_args(source, backup))
+            assert result.returncode == 1
+            assert not result.stdout
+            assert result.stderr == "taklebox: operation failed\n"
+            assert not backup.exists()
+        assert not missing.exists()
+        alias = root / "alias"
+        os.link(path, alias)
+        result = invoke(*_recovery_args(path, backup))
+        assert result.returncode == 1
+        assert not backup.exists()
+        assert alias.read_bytes() == before
+        alias.unlink()
+        for source, original in originals.items():
+            assert source.read_bytes() == original
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(path) + suffix)
+            sidecar.write_bytes(b"synthetic")
+            result = invoke(*_recovery_args(path, backup))
+            assert result.returncode == 1
+            assert not backup.exists()
+            assert sidecar.read_bytes() == b"synthetic"
+            sidecar.unlink()
+            result = invoke(*_recovery_args(path, sidecar))
+            assert result.returncode == 1
+            assert not sidecar.exists()
+        wrong = tuple(
+            "wrong" if value == "synthetic-private-agent" else value
+            for value in _recovery_args(path, backup)
+        )
+        result = invoke(*wrong)
+        assert result.returncode == 1
+        assert not result.stdout
+        assert result.stderr == "taklebox: operation failed\n"
+        assert path.read_bytes() == before

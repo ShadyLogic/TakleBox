@@ -148,10 +148,15 @@ _SCHEMA = {**_SCHEMA_V2, **_SCHEMA_V3_ADDITIONS}
 class SQLiteStateStore:
     """File-backed state/intent port, not a credential vault or tamper-proof ledger."""
 
-    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False, existing_only: bool = False) -> None:
         self._read_only = read_only
+        if read_only and existing_only:
+            raise StateError("conflicting state store modes")
         if read_only:
             self._init_read_only(path)
+            return
+        if existing_only:
+            self._init_existing_write(path)
             return
         try:
             existing = path.exists()
@@ -236,6 +241,44 @@ class SQLiteStateStore:
         except Exception:
             self._db.close()
             raise StateError("inspection initialization failed") from None
+
+    def _init_existing_write(self, path: Path) -> None:
+        """Open only a closed v3 file; no create, migration or journal conversion."""
+        try:
+            identity = _inspection_source(path)
+            self._db = sqlite3.connect(
+                path.absolute().as_uri() + "?mode=rw",
+                uri=True,
+                timeout=0.25,
+                isolation_level=None,
+            )
+        except Exception:
+            raise StateError("recovery source unavailable") from None
+        try:
+            self._db.execute("PRAGMA trusted_schema = OFF")
+            self._db.execute("PRAGMA temp_store = MEMORY")
+            self._db.execute("PRAGMA foreign_keys = ON")
+            self._db.execute("PRAGMA synchronous = FULL")
+            for pragma, expected in (
+                ("trusted_schema", (0,)),
+                ("temp_store", (2,)),
+                ("foreign_keys", (1,)),
+                ("synchronous", (2,)),
+                ("journal_mode", ("delete",)),
+            ):
+                if self._db.execute(f"PRAGMA {pragma}").fetchone() != expected:
+                    raise StateError("required recovery settings unavailable")
+            pages = self._db.execute("PRAGMA page_count").fetchone()[0]
+            page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
+            if pages * page_size != identity[2]:
+                raise StateError("recovery database size mismatch")
+            self._validate_schema()
+            self._validate_integrity()
+            if _inspection_source(path) != identity:
+                raise StateError("recovery source changed")
+        except Exception:
+            self._db.close()
+            raise StateError("recovery initialization failed") from None
 
     def _validate_integrity(self) -> None:
         if self._db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -1212,3 +1255,29 @@ def read_ledger_export(path: Path, scope: StateScope, run_id: str) -> str:
         return encoded
     except Exception:
         raise StateError("ledger inspection failed") from None
+
+
+def recover_closed_ledger(
+    path: Path,
+    scope: StateScope,
+    observed_at: datetime,
+    expected_identity: tuple[int, int, int, int, int],
+) -> tuple[int, int]:
+    """Internal operator boundary after backup; caller excludes every other owner."""
+    if _inspection_source(path) != expected_identity:
+        raise StateError("recovery source changed")
+    with closing(SQLiteStateStore(path, existing_only=True)) as store, store._transaction():
+        if _inspection_source(path) != expected_identity:
+            raise StateError("recovery source changed")
+        key = scope_key(scope)
+        exists = store._db.execute(
+            "SELECT 1 FROM state_snapshots WHERE scope = ? "
+            "UNION ALL SELECT 1 FROM ledger_runs WHERE scope = ? LIMIT 1",
+            (key, key),
+        ).fetchone()
+        if exists is None:
+            raise StateError("recovery scope unavailable")
+        unresolved = store._unresolved(scope)
+        pending = sum(store._stored_intent(intent.key)[1] == "PENDING" for intent in unresolved)
+        recovered = store._recover(scope, observed_at, ledger=True)
+        return pending, len(recovered)

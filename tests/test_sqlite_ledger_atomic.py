@@ -43,6 +43,7 @@ from taklebox.core.state import (
     StateScope,
     TerminalRecord,
 )
+from taklebox.ledger_operator import recover_database
 from taklebox.replay import replay_export
 from taklebox.sqlite_state import SQLiteStateStore
 
@@ -674,3 +675,82 @@ os._exit(0)
             with self.assertRaises(StateError):
                 backup_database(self.path, backup)
         self.assertEqual(set(self.path.parent.iterdir()), {self.path})
+
+    def test_operator_recovery_preserves_pending_backup_and_unknown_history(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        other = replace(SCOPE, agent_id="other")
+        self.store.start_ledger_run(replace(START, scope=other, run_id="other"))
+        original = self.store.export_ledger_run(SCOPE, "run")
+        other_original = self.store.export_ledger_run(other, "other")
+        self.store.close()
+        backup_dir = self.path.with_name("before")
+        with patch("taklebox.ledger_operator.datetime") as clock:
+            clock.now.return_value = NOW + timedelta(seconds=2)
+            result = recover_database(
+                self.path, SCOPE, backup_dir, confirm_exclusive=True, apply=True
+            )
+        self.assertEqual(
+            result,
+            {
+                "backup_verified": True,
+                "newly_recovered_unknown": 1,
+                "unresolved": 1,
+                "scope_blocked": True,
+                "execution_enabled": False,
+            },
+        )
+        manifest = BackupManifest.decode((backup_dir / "manifest.json").read_text(encoding="ascii"))
+        restored = self.path.with_name("restored.sqlite3")
+        restore_database(backup_dir / "backup.sqlite3", restored, manifest)
+        with closing(SQLiteStateStore(restored, read_only=True)) as store:
+            self.assertEqual(store.export_ledger_run(SCOPE, "run"), original)
+            self.assertIsNone(store.read_terminal(self.intent.key))
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            terminal = store.read_terminal(self.intent.key)
+            assert terminal is not None
+            self.assertEqual(terminal.outcome.status, ExecutionStatus.UNKNOWN)
+            self.assertEqual(store.load(SCOPE), self.baseline)
+            self.assertEqual(store.export_ledger_run(other, "other"), other_original)
+            replay = replay_export(store.export_ledger_run(SCOPE, "run"))
+            self.assertEqual(replay.snapshot, self.baseline)
+            self.assertEqual(replay.evidence.events[-2].kind, EventKind.RECOVERED_UNKNOWN)
+            self.assertEqual(replay.evidence.events[-1].kind, EventKind.RUN_STOPPED)
+        before = self.path.read_bytes()
+        again = recover_database(
+            self.path, SCOPE, self.path.with_name("again"), confirm_exclusive=True, apply=True
+        )
+        self.assertEqual(again["newly_recovered_unknown"], 0)
+        self.assertEqual(again["unresolved"], 1)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_operator_recovery_rolls_back_after_append_failure(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.close()
+        before = self.path.read_bytes()
+        backup_dir = self.path.with_name("before")
+        with (
+            patch("taklebox.ledger_operator.datetime") as clock,
+            patch.object(SQLiteStateStore, "_append_ledger", side_effect=StateError("fixture")),
+        ):
+            clock.now.return_value = NOW + timedelta(seconds=2)
+            with self.assertRaises(StateError):
+                recover_database(self.path, SCOPE, backup_dir, confirm_exclusive=True, apply=True)
+        self.assertTrue((backup_dir / "manifest.json").is_file())
+        self.assertEqual(self.path.read_bytes(), before)
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            self.assertIsNone(store.read_terminal(self.intent.key))
+            self.assertEqual(store.unresolved(SCOPE), (self.intent,))
+            self.assertEqual(store.query_ledger_events(SCOPE, "run"), (*self.prefix, INTENT_EVENT))
+
+    def test_operator_recovery_refuses_failed_backup_sync(self) -> None:
+        self.store.begin_ledger(self.intent, ACTION, INTENT_EVENT)
+        self.store.close()
+        before = self.path.read_bytes()
+        backup_dir = self.path.with_name("before")
+        with patch("taklebox.ledger_operator.os.fsync", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                recover_database(self.path, SCOPE, backup_dir, confirm_exclusive=True, apply=True)
+        self.assertEqual(self.path.read_bytes(), before)
+        with closing(SQLiteStateStore(self.path, read_only=True)) as store:
+            self.assertIsNone(store.read_terminal(self.intent.key))
+            self.assertEqual(store.unresolved(SCOPE), (self.intent,))
