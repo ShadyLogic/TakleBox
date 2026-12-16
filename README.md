@@ -99,5 +99,17 @@ taklebox ledger export state.sqlite3 --agent agent --server fixture --destinatio
 
 The inspection command prints the historical replay report; export creates a private canonical file without overwriting an existing path. These are offline tools, not recovery commands. Scope metadata in command arguments may be visible to local process observers; never use credentials in arguments. See [ledger CLI](docs/verification/m5-ledger-cli.md).
 
+Explicit offline recovery and reviewed reconciliation require a closed existing v3 database, trusted directories, stopped exclusive ownership and a fresh verified private backup directory. These commands never retry external actions:
+
+```sh
+taklebox ledger recover DATABASE --agent AGENT --server SERVER --destination DEST \
+  --backup-dir NEW_DIRECTORY --confirm-exclusive --apply
+taklebox ledger reconcile DATABASE --agent AGENT --server SERVER --destination DEST \
+  --review PRIVATE_FILE --backup-dir ANOTHER_NEW_DIRECTORY \
+  --confirm-exclusive --confirm-reviewed --apply
+```
+
+Review input must be actual operator-reviewed canonical application evidence, not a model assertion. Historical UNKNOWN is preserved; reconciliation cannot add credentials. See [record format and limitations](docs/verification/m5-recovery-cli-plan.md). M5.2c integrated; E1 synthetic coverage verified, E2-E5 NOT RUN. Live inference and real credential use remain BLOCKED.
+
 ## License
- TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.
+ TakleBox has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.

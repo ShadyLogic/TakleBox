@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import quote, quote_plus
 from uuid import uuid4
 
+from taklebox._state_codec import encode_delta, encode_reconciliation
 from taklebox.backup import backup_database, restore_database
 from taklebox.core.application import ApplicationContract, ApplicationObservation
 from taklebox.core.approval import OperatorDecision
@@ -73,6 +74,7 @@ from taklebox.core.state import (
     StateSnapshot,
     TerminalRecord,
 )
+from taklebox.ledger_operator import reconcile_database, recover_database
 from taklebox.replay import replay_export
 from taklebox.secret_store import InMemorySecretStore
 from taklebox.sqlite_state import SQLiteStateStore
@@ -1619,3 +1621,136 @@ class LedgerCaptureControlledTests(CaptureControlledTests):
         self.assertEqual(source.read_bytes(), original)
         self.assertEqual(backup.read_bytes(), backup_bytes)
         self.assertEqual(unknown_backup.read_bytes(), unknown_bytes)
+
+    async def test_operator_review_cannot_rebind_orphaned_capture(self) -> None:
+        self.fail_commit = True
+        await self.execute_with_diagnostic_scan()
+        self.assertEqual(self.report.stop, StopReason.UNCERTAIN)
+        (intent,) = self.state.unresolved(self.scope)
+        orphan = self.secrets.current(self.secret_scope)
+        self.assertFalse(self.state.load(self.scope).contains_references((orphan,)))
+        self.state.close()
+        recovery = recover_database(
+            self.path,
+            self.scope,
+            self.path.with_name("recovery"),
+            confirm_exclusive=True,
+            apply=True,
+        )
+        self.assertEqual(recovery["newly_recovered_unknown"], 1)
+        self.state = SQLiteStateStore(self.path)
+        self.addCleanup(self.state.close)
+        unknown = self.state.read_terminal(intent.key)
+        assert unknown is not None
+        self.assertEqual(unknown.outcome.status, ExecutionStatus.UNKNOWN)
+        self.assertEqual(self.state.unresolved(self.scope), (intent,))
+        observed = datetime.now(UTC)
+        record = ReconciliationRecord(
+            self.scope,
+            intent.action_digest,
+            intent.expected_version,
+            "synthetic-reviewed-evidence",
+            "synthetic-reviewer",
+            observed,
+            TerminalRecord(
+                intent.key,
+                ExecutionOutcome(
+                    unknown.outcome.context,
+                    ExecutionStatus.SUCCESS,
+                    EvidenceLevel.APPLICATION,
+                    True,
+                ),
+                observed,
+            ),
+            StateDelta((Fact("ready", True),)),
+        )
+        self.state.close()
+        review = self.path.with_name("review.json")
+        review.touch(mode=0o600, exist_ok=False)
+        # Even a genuine current orphan reference cannot be attached by review.
+        row = json.loads(encode_reconciliation(record))
+        row[7] = json.loads(encode_delta(StateDelta(record.delta.facts, (orphan,))))
+        review.write_text(json.dumps(row, separators=(",", ":")), encoding="ascii")
+        original = self.path.read_bytes()
+        with self.assertRaises(StateError):
+            reconcile_database(
+                self.path,
+                self.scope,
+                self.path.with_name("invalid"),
+                review,
+                confirm_exclusive=True,
+                confirm_reviewed=True,
+                apply=True,
+            )
+        self.assertFalse(self.path.with_name("invalid").exists())
+        self.assertEqual(self.path.read_bytes(), original)
+        review.write_text(encode_reconciliation(record), encoding="ascii")
+        result = reconcile_database(
+            self.path,
+            self.scope,
+            self.path.with_name("review-backup"),
+            review,
+            confirm_exclusive=True,
+            confirm_reviewed=True,
+            apply=True,
+        )
+        self.assertEqual(result["state_version"], 1)
+        self.state = SQLiteStateStore(self.path)
+        self.addCleanup(self.state.close)
+        snapshot = self.state.load(self.scope)
+        self.assertEqual(snapshot.references, ())
+        self.assertEqual(self.state.read_terminal(intent.key), unknown)
+        self.assertEqual(self.state.read_reconciliation(intent.key), record)
+        self.assertEqual(self.state.unresolved(self.scope), ())
+        self.assertEqual(self.secrets.current(self.secret_scope), orphan)
+        encoded = self.state.export_ledger_run(self.scope, "run")
+        self.assertEqual(replay_export(encoded).snapshot, snapshot)
+        alias = next(
+            entry.alias
+            for entry in _CAPTURE_REGISTRY.entries
+            if entry.descriptor.ref == _MANAGED_REF
+        )
+        self.fail_commit = False
+        for label in ("orphan", "absent", "replacement"):
+            with self.subTest(label=label):
+                if label == "absent":
+                    self.secrets = InMemorySecretStore()
+                elif label == "replacement":
+                    self.secrets.put(self.secret_scope, self.value)
+                self.provider = Provider((ToolProposal("use", alias, proposal().arguments),))
+                self.reviews.clear()
+                run = f"reviewed-{label}"
+
+                def current() -> tuple[PolicySnapshot, ToolRegistry]:
+                    policy, registry = self.current()
+                    return replace(policy, scope=replace(policy.scope, run_id=run)), registry
+
+                self.report = await run_controlled(
+                    self.provider,
+                    self.target,
+                    current,
+                    "synthetic managed read",
+                    replace(context(), run_id=run),
+                    BudgetLimits(min_dispatch_interval=0.001),
+                    input_bound=fixture_input_bound,
+                    approve=self.approve,
+                    ledger_store=self.state,
+                    secret_store=self.secrets,
+                    context_facts=("ready",),
+                )
+                self.assertEqual(self.report.stop, StopReason.DENIED)
+                self.assertEqual(self.report.dispatched, 0)
+                self.assertNotIn(
+                    _MANAGED_REF, {tool.ref for tool in self.provider.requests[0].tools}
+                )
+                self.assertEqual(self.reviews, [])
+                self.assertEqual(self.transport.calls, [REF])
+                self.assertEqual(self.state.load(self.scope), snapshot)
+                self.assertEqual(self.state.export_ledger_run(self.scope, "run"), encoded)
+                replay = replay_export(self.state.export_ledger_run(self.scope, run))
+                self.assertEqual(json.loads(replay.report)["observed_local_invocations"], 0)
+                self.assert_no_canary(replay.report)
+        self.assert_no_canary(encoded + review.read_text(encoding="ascii"))
+        for directory in ("recovery", "review-backup"):
+            backup = self.path.with_name(directory) / "backup.sqlite3"
+            self.assertFalse(self.value.value.encode() in backup.read_bytes(), "canary in backup")
