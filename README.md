@@ -90,5 +90,14 @@ uv run --locked --no-sync taklebox replay /path/to/run-export.json
 
 Use an operator-selected quiescent regular file in a trusted local directory. The command validates the original export and prints only the bounded historical report (not raw evidence or reconstructed state). It does not open a database or dispatch tools. Exit 0 means replay validated, not that the historical run succeeded. See [offline operator replay](docs/verification/m5-offline-replay-cli.md).
 
+Inspect a closed, quiescent v3 database using explicit nonsecret scope metadata:
+
+```sh
+taklebox ledger inspect state.sqlite3 --agent agent --server fixture --destination local --run-id run
+taklebox ledger export state.sqlite3 --agent agent --server fixture --destination local --run-id run --output run.json
+```
+
+The inspection command prints the historical replay report; export creates a private canonical file without overwriting an existing path. These are offline tools, not recovery commands. Scope metadata in command arguments may be visible to local process observers; never use credentials in arguments. See [ledger CLI](docs/verification/m5-ledger-cli.md).
+
 ## License
  TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.

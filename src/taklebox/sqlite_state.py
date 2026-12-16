@@ -1,8 +1,9 @@
 """Local SQLite state adapter; serial trusted callers and bounded typed records only."""
 
 import sqlite3
+import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +53,7 @@ from taklebox.core.state import (
 )
 
 SQLITE_SCHEMA_VERSION = 3
+MAX_INSPECTION_BYTES = 64 * 1024 * 1024
 
 # Invocation, classification, commit, stop and later reconciliation.
 _TERMINAL_RESERVE = 5
@@ -146,7 +148,11 @@ _SCHEMA = {**_SCHEMA_V2, **_SCHEMA_V3_ADDITIONS}
 class SQLiteStateStore:
     """File-backed state/intent port, not a credential vault or tamper-proof ledger."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+        self._read_only = read_only
+        if read_only:
+            self._init_read_only(path)
+            return
         try:
             existing = path.exists()
             self._db = sqlite3.connect(path, timeout=0.25, isolation_level=None)
@@ -199,6 +205,38 @@ class SQLiteStateStore:
             self._db.close()
             raise StateError("state store initialization failed") from None
 
+    def _init_read_only(self, path: Path) -> None:
+        """Open an existing quiescent v3 file without migration or recovery."""
+        try:
+            identity = _inspection_source(path)
+            self._db = sqlite3.connect(
+                path.absolute().as_uri() + "?mode=ro",
+                uri=True,
+                timeout=0.25,
+                isolation_level=None,
+            )
+        except Exception:
+            raise StateError("inspection source unavailable") from None
+        try:
+            self._db.execute("PRAGMA query_only = ON")
+            self._db.execute("PRAGMA trusted_schema = OFF")
+            self._db.execute("PRAGMA temp_store = MEMORY")
+            if self._db.execute("PRAGMA query_only").fetchone() != (1,):
+                raise StateError("inspection is not read only")
+            if self._db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                raise StateError("inspection requires DELETE journal mode")
+            pages = self._db.execute("PRAGMA page_count").fetchone()[0]
+            page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
+            if pages * page_size != identity[2]:
+                raise StateError("inspection database size mismatch")
+            self._validate_schema()
+            self._validate_integrity()
+            if _inspection_source(path) != identity:
+                raise StateError("inspection source changed")
+        except Exception:
+            self._db.close()
+            raise StateError("inspection initialization failed") from None
+
     def _validate_integrity(self) -> None:
         if self._db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise StateError("state store integrity check failed")
@@ -223,7 +261,7 @@ class SQLiteStateStore:
     def _transaction(self) -> Iterator[None]:
         try:
             with self._db:
-                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute("BEGIN" if self._read_only else "BEGIN IMMEDIATE")
                 yield
         except StateError:
             raise
@@ -1142,3 +1180,35 @@ class SQLiteStateStore:
         with self._transaction():
             _, _, terminal = self._stored_intent(key)
             return terminal
+
+
+def _inspection_source(path: Path) -> tuple[int, int, int, int, int]:
+    """Require a bounded closed DELETE-mode source in a trusted directory."""
+    for suffix in ("-journal", "-wal", "-shm"):
+        sidecar = Path(str(path) + suffix)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise StateError("inspection source has sidecar")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 100 <= info.st_size <= MAX_INSPECTION_BYTES:
+        raise StateError("invalid inspection source")
+    with path.open("rb") as source:
+        header = source.read(100)
+    # Refuse WAL-format files before SQLite opens them.
+    if len(header) != 100 or header[:16] != b"SQLite format 3\x00":
+        raise StateError("invalid inspection header")
+    if header[18:20] != b"\x01\x01":
+        raise StateError("inspection requires rollback journal format")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def read_ledger_export(path: Path, scope: StateScope, run_id: str) -> str:
+    """Inspect a closed local v3 source, never create, migrate or recover it."""
+    try:
+        identity = _inspection_source(path)
+        with closing(SQLiteStateStore(path, read_only=True)) as store:
+            encoded = store.export_ledger_run(scope, run_id)
+        if _inspection_source(path) != identity:
+            raise StateError("inspection source changed")
+        return encoded
+    except Exception:
+        raise StateError("ledger inspection failed") from None

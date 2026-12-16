@@ -7,6 +7,7 @@ import logging
 import os
 import stat
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
@@ -82,6 +83,25 @@ def _replay(path: Path) -> str:
     return replay_export(encoded.decode("ascii")).report
 
 
+def _ledger(args: argparse.Namespace) -> str:
+    from taklebox.core.state import StateScope
+    from taklebox.replay import replay_export
+    from taklebox.sqlite_state import read_ledger_export
+
+    scope = StateScope(args.agent, args.server, args.destination)
+    encoded = read_ledger_export(args.database, scope, args.run_id)
+    if args.ledger_command == "inspect":
+        return replay_export(encoded).report
+    destination: Path = args.output
+    # Sensitive evidence stays in a private, create-only file, not stdout.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        stage = Path(directory) / "export.json"
+        stage.touch(mode=0o600, exist_ok=False)
+        stage.write_bytes(encoded.encode("ascii"))
+        os.link(stage, destination)
+    return json.dumps({"exported": True, "format_version": 1}, sort_keys=True)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Return 0 for success, 1 for runtime failure, 2 for usage errors."""
     parser = argparse.ArgumentParser(
@@ -97,6 +117,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("demo", help="Run the built-in offline synthetic agent fixture")
     replay = commands.add_parser("replay", help="Replay a canonical local run export offline")
     replay.add_argument("export", type=Path)
+    ledger = commands.add_parser("ledger", help="Inspect or export a closed local ledger")
+    ledger_commands = ledger.add_subparsers(dest="ledger_command", required=True)
+    inspect = ledger_commands.add_parser("inspect", help="Print a sanitized historical report")
+    export = ledger_commands.add_parser("export", help="Write a fresh private canonical export")
+    for command in (inspect, export):
+        command.add_argument("database", type=Path)
+        command.add_argument("--agent", required=True)
+        command.add_argument("--server", required=True)
+        command.add_argument("--destination", required=True)
+        command.add_argument("--run-id", required=True)
+    export.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
@@ -120,6 +151,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             output = asyncio.run(_discover(args.config, args.server))
         elif args.command == "replay":
             print(_replay(args.export))
+            return 0
+        elif args.command == "ledger":
+            print(_ledger(args))
             return 0
         else:
             from taklebox.demo import run_demo

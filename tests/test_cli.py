@@ -2,8 +2,11 @@
 
 import json
 import os
+import sqlite3
+import stat
 import subprocess
 import sys
+from contextlib import closing
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -12,8 +15,9 @@ from tempfile import TemporaryDirectory
 from taklebox._export_codec import encode_export
 from taklebox.core.ledger import MAX_EXPORT_BYTES, EventKind, EventReason, LedgerEvent
 from taklebox.core.run_evidence import RunEvidence
-from taklebox.core.state import StateScope, StateSnapshot
+from taklebox.core.state import StateError, StateScope, StateSnapshot
 from taklebox.replay import replay_export
+from taklebox.sqlite_state import _SCHEMA_V1, _SCHEMA_V2, MAX_INSPECTION_BYTES, SQLiteStateStore
 
 
 def invoke(*args: str) -> subprocess.CompletedProcess[str]:
@@ -186,3 +190,160 @@ def test_replay_rejects_nonregular_inputs() -> None:
             assert not result.stdout
             assert result.stderr == "taklebox: operation failed\n"
         assert target.read_text(encoding="ascii") == _export()
+
+
+def _ledger_args(path: Path, operation: str) -> tuple[str, ...]:
+    return (
+        "ledger",
+        operation,
+        str(path),
+        "--agent",
+        "synthetic-private-agent",
+        "--server",
+        "synthetic-server",
+        "--destination",
+        "synthetic-destination",
+        "--run-id",
+        "synthetic-private-run",
+    )
+
+
+def _ledger_database(path: Path, *, stopped: bool = True) -> str:
+    scope = StateScope("synthetic-private-agent", "synthetic-server", "synthetic-destination")
+    run_id = "synthetic-private-run"
+    observed = datetime(2026, 12, 15, tzinfo=UTC)
+    with closing(SQLiteStateStore(path)) as store:
+        store.start_ledger_run(LedgerEvent(scope, run_id, 1, observed, EventKind.RUN_STARTED))
+        if stopped:
+            store.append_ledger_events(
+                scope,
+                run_id,
+                (
+                    LedgerEvent(
+                        scope,
+                        run_id,
+                        2,
+                        observed,
+                        EventKind.RUN_STOPPED,
+                        reason=EventReason.COMPLETE,
+                    ),
+                ),
+            )
+        return store.export_ledger_run(scope, run_id)
+
+
+def test_ledger_inspect_export_and_replay() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for stopped in (True, False):
+            path = root / f"state-{stopped}.sqlite3"
+            output = root / f"export-{stopped}.json"
+            encoded = _ledger_database(path, stopped=stopped)
+            before = path.read_bytes()
+            result = invoke(*_ledger_args(path, "inspect"))
+            assert result.returncode == 0
+            assert not result.stderr
+            assert result.stdout == replay_export(encoded).report + "\n"
+            assert "synthetic-private-agent" not in result.stdout
+            assert "synthetic-private-run" not in result.stdout
+            args = (*_ledger_args(path, "export"), "--output", str(output))
+            result = invoke(*args)
+            assert result.returncode == 0
+            assert not result.stderr
+            assert json.loads(result.stdout) == {"exported": True, "format_version": 1}
+            assert output.read_bytes() == encoded.encode("ascii")
+            assert stat.S_IMODE(output.stat().st_mode) == 0o600
+            assert invoke("replay", str(output)).stdout == replay_export(encoded).report + "\n"
+            result = invoke(*args)
+            assert result.returncode == 1
+            assert not result.stdout
+            assert output.read_bytes() == encoded.encode("ascii")
+            assert path.read_bytes() == before
+            assert not list(root.glob(f"{path.name}-*"))
+
+
+def test_ledger_inspection_refuses_wrong_scope_and_sidecars() -> None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "state.sqlite3"
+        _ledger_database(path)
+        before = path.read_bytes()
+        args = _ledger_args(path, "inspect")
+        result = invoke(*args[:-1], "wrong-run")
+        assert result.returncode == 1
+        assert not result.stdout
+        assert result.stderr == "taklebox: operation failed\n"
+        wrong_scope = list(args)
+        wrong_scope[wrong_scope.index("--server") + 1] = "wrong-server"
+        result = invoke(*wrong_scope)
+        assert result.returncode == 1
+        assert not result.stdout
+        assert result.stderr == "taklebox: operation failed\n"
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = Path(str(path) + suffix)
+            sidecar.write_bytes(b"synthetic")
+            result = invoke(*args)
+            assert result.returncode == 1
+            assert not result.stdout
+            assert sidecar.read_bytes() == b"synthetic"
+            sidecar.unlink()
+        assert path.read_bytes() == before
+
+
+def test_ledger_inspection_never_creates_or_migrates() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        missing = root / "missing.sqlite3"
+        legacy = root / "legacy.sqlite3"
+        legacy_v2 = root / "legacy-v2.sqlite3"
+        for path, schema, version in ((legacy, _SCHEMA_V1, 1), (legacy_v2, _SCHEMA_V2, 2)):
+            with closing(sqlite3.connect(path)) as db, db:
+                for statement in schema.values():
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {version}")
+        before = legacy.read_bytes()
+        before_v2 = legacy_v2.read_bytes()
+        link = root / "link"
+        link.symlink_to(legacy)
+        wal = root / "wal.sqlite3"
+        _ledger_database(wal)
+        with closing(sqlite3.connect(wal)) as db:
+            assert db.execute("PRAGMA journal_mode = WAL").fetchone() == ("wal",)
+        wal_before = wal.read_bytes()
+        malformed = root / "malformed.sqlite3"
+        malformed.write_bytes(b"synthetic" * 100)
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+        oversized = root / "oversized"
+        with oversized.open("wb") as target:
+            target.truncate(MAX_INSPECTION_BYTES + 1)
+        output = root / "export.json"
+        for path in (missing, legacy, legacy_v2, link, fifo, root, oversized, wal, malformed):
+            result = invoke(*_ledger_args(path, "export"), "--output", str(output))
+            assert result.returncode == 1
+            assert not result.stdout
+            assert result.stderr == "taklebox: operation failed\n"
+            assert not output.exists()
+        assert not missing.exists()
+        assert legacy.read_bytes() == before
+        assert legacy_v2.read_bytes() == before_v2
+        assert wal.read_bytes() == wal_before
+        assert not list(root.glob(f"{wal.name}-*"))
+
+
+def test_ledger_inspection_refuses_writes() -> None:
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "state.sqlite3"
+        _ledger_database(path)
+        before = path.read_bytes()
+        scope = StateScope("agent", "server", "destination")
+        event = LedgerEvent(
+            scope, "new-run", 1, datetime(2026, 12, 15, tzinfo=UTC), EventKind.RUN_STARTED
+        )
+        with closing(SQLiteStateStore(path, read_only=True)) as store:
+            try:
+                store.start_ledger_run(event)
+            except StateError:
+                pass
+            else:
+                raise AssertionError("inspection store accepted write")
+        assert path.read_bytes() == before
