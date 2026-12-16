@@ -1,6 +1,6 @@
 # M5.1 BLOCBIRD baseline validation runbook
 
-Status: TECHNICAL BASELINE PASS per operator-supplied report dated 2026-12-15; maintainer acceptance proposed. M5.2 live execution BLOCKED. Execute only after integrated M5.0 design and closure CI PASS. Use Codex on BLOCBIRD as an operator-supervised one-time mission; GitHub remains source of truth. No need for repeated manually pasted tests. Baseline is accepted M4 main ea6ce4b60ed0e2e56ae655d54d65edb1d00f1215, tree 4b6a7256f5c356e32b549144b9638503a68410cd, [CI 49659324775](https://github.com/ShadyLogic/TakleBox/actions/runs/49659324775). Verify ref and tree before building; stop on mismatch.
+Status: TECHNICAL BASELINE PASS per operator-supplied report dated 2026-12-15; maintainer acceptance verified via PR #65. M5.2 live execution BLOCKED. Execute only after integrated M5.0 design and closure CI PASS. Use Codex on BLOCBIRD as an operator-supervised one-time mission; GitHub remains source of truth. No need for repeated manually pasted tests. Baseline is accepted M4 main ea6ce4b60ed0e2e56ae655d54d65edb1d00f1215, tree 4b6a7256f5c356e32b549144b9638503a68410cd, [CI 49659324775](https://github.com/ShadyLogic/TakleBox/actions/runs/49659324775). Verify ref and tree before building; stop on mismatch.
 
 ## Mission and boundaries
 
@@ -30,3 +30,7 @@ Source: maintainer-supplied Codex M5.1 acceptance report, observed 2026-12-15 UT
 | Actual local inference and M5.2 | NOT RUN / BLOCKED: exact pre-generation accounting unsupported, isolated local-only endpoint not established |
 
 No model pulls, remote MCP, tracked edits, integration pushes, service restarts or host configuration changes reported. No new exception. Recommend M5.1 acceptance on maintainer merge of this receipt and fresh exact candidate/integrated CI; M5.2 does not inherit a PASS. Next [accounting feasibility](m5-accounting-feasibility.md).
+
+## Integrated acceptance receipt
+
+PR #65 head 112d119567a4995e218dac994386569c73a30ae6 [candidate CI 49676863770](https://github.com/ShadyLogic/TakleBox/actions/runs/49676863770) PASS both jobs. Maintainer merged 2026-12-16 04:01:14 UTC; dev a73d5e40e19da9b545ee4d38a28e88a1ea0bb740 [integrated CI 49714771143](https://github.com/ShadyLogic/TakleBox/actions/runs/49714771143) PASS both jobs. Zero candidate/integrated file differences, main unchanged, dev preserved. M5.1 ACCEPTED; no inference acceptance implied.

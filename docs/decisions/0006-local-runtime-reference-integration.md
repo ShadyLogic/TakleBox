@@ -1,6 +1,6 @@
 # ADR 0006: Local runtime first, isolated reference integration
 
-Date: 2026-12-15. Status: ACCEPTED via PR #64, candidate CI 49660694964 and integrated CI 49660915670 PASS both jobs, zero differences. M4 closure complete. M5.1 technical baseline PASS; maintainer acceptance proposed. M5.2 live execution BLOCKED.
+Date: 2026-12-15. Status: ACCEPTED via PR #64, candidate CI 49660694964 and integrated CI 49660915670 PASS both jobs, zero differences. M4 closure complete. M5.1 accepted via PR #65, candidate CI 49676863770 and integrated CI 49714771143 PASS both jobs, zero differences. M5.2a feasibility investigation complete; accounting and live execution BLOCKED.
 
 ## Decision
 
@@ -39,3 +39,5 @@ Split independent risk boundaries as needed, keep both exact CI jobs and integra
 | M5.2e | Complete real local model session on isolated endpoint through existing ledger executor; one allowed synthetic read and a refused invalid/ungranted proposal with no dispatch, actual native tool calls, bounded approval, replay and durable evidence equivalence, resource measurement. |
 
 M5.2a is first priority. Independent CLI/inspection work may proceed after the feasibility decision but may not enable live execution before all relevant gates. No Divebots-specific implementation before M5.2/M5.3 PASS. No new provider substitution for mandatory Ollama without explicit maintainer decision. No new dependencies, source build, patch to Ollama, model download, shared daemon changes or host privilege changes authorized by this documentation.
+
+M5.2a source inspection identifies a candidate same-runner prepare/consume path but no supported complete accounting API. See [feasibility receipt](../verification/m5-accounting-feasibility.md) and [ADR 0007](0007-prepared-local-inference.md) proposal. Investigation completion is not accounting acceptance. Keep the existing unsupported result and mandatory Ollama gate. No provider fork, external engagement, source build, model load or dependency change authorized. Design review and independent offline operator surfaces can proceed without weakening R10.
