@@ -89,6 +89,17 @@ def _ledger(args: argparse.Namespace) -> str:
     from taklebox.sqlite_state import read_ledger_export
 
     scope = StateScope(args.agent, args.server, args.destination)
+    if args.ledger_command == "recover":
+        from taklebox.ledger_operator import recover_database
+
+        result = recover_database(
+            args.database,
+            scope,
+            args.backup_dir,
+            confirm_exclusive=args.confirm_exclusive,
+            apply=args.apply,
+        )
+        return json.dumps(result, sort_keys=True)
     encoded = read_ledger_export(args.database, scope, args.run_id)
     if args.ledger_command == "inspect":
         return replay_export(encoded).report
@@ -117,17 +128,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("demo", help="Run the built-in offline synthetic agent fixture")
     replay = commands.add_parser("replay", help="Replay a canonical local run export offline")
     replay.add_argument("export", type=Path)
-    ledger = commands.add_parser("ledger", help="Inspect or export a closed local ledger")
+    ledger = commands.add_parser("ledger", help="Offline tools for a closed local ledger")
     ledger_commands = ledger.add_subparsers(dest="ledger_command", required=True)
     inspect = ledger_commands.add_parser("inspect", help="Print a sanitized historical report")
     export = ledger_commands.add_parser("export", help="Write a fresh private canonical export")
-    for command in (inspect, export):
+    recover = ledger_commands.add_parser("recover", help="Conservatively recover pending evidence")
+    for command in (inspect, export, recover):
         command.add_argument("database", type=Path)
         command.add_argument("--agent", required=True)
         command.add_argument("--server", required=True)
         command.add_argument("--destination", required=True)
+    for command in (inspect, export):
         command.add_argument("--run-id", required=True)
     export.add_argument("--output", required=True, type=Path)
+    recover.add_argument("--backup-dir", required=True, type=Path)
+    recover.add_argument("--confirm-exclusive", required=True, action="store_true")
+    recover.add_argument("--apply", required=True, action="store_true")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
