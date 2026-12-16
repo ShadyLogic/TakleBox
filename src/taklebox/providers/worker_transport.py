@@ -24,6 +24,7 @@ class PrivateChannel:
         self._socket = endpoint
         self._closed = False
         self._busy = False
+        self._active: asyncio.Task[object] | None = None
 
     @classmethod
     def pair(cls) -> tuple[PrivateChannel, socket.socket]:
@@ -38,9 +39,11 @@ class PrivateChannel:
             raise
 
     def close(self) -> None:
-        """Close acceptance and wake a blocked socket operation."""
+        """Close on the owning event loop and cancel any other active exchange."""
         if not self._closed:
             self._closed = True
+            if self._active is not None and self._active is not asyncio.current_task():
+                self._active.cancel()
             try:
                 self._socket.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -64,8 +67,10 @@ class PrivateChannel:
             self.close()
             raise FrameError()
         self._busy = True
+        self._active = asyncio.current_task()
         try:
-            if message.get("kind") not in ("prepare", "consume", "cancel"):
+            kind = message.get("kind")
+            if not isinstance(kind, str) or kind not in ("prepare", "consume", "cancel"):
                 raise FrameError()
             frame = encode_frame(message)
             if loop.time() >= deadline:
@@ -80,11 +85,9 @@ class PrivateChannel:
                 "consume": ("result",),
                 "cancel": ("cancelled",),
             }
-            kind = message["kind"]
             if (
                 self._closed
                 or loop.time() >= deadline
-                or not isinstance(kind, str)
                 or response["kind"] not in expected[kind]
             ):
                 raise FrameError()
@@ -96,4 +99,5 @@ class PrivateChannel:
             self.close()
             raise
         finally:
+            self._active = None
             self._busy = False

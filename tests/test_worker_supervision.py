@@ -85,7 +85,7 @@ def test_transport_task_cancel_closes_and_never_reuses() -> None:
         loop = asyncio.get_running_loop()
         try:
             task = asyncio.create_task(channel.exchange(CANCEL, loop.time() + 2))
-            await peer_read(peer, len(encode_frame(CANCEL)))
+            await asyncio.wait_for(peer_read(peer, len(encode_frame(CANCEL))), timeout=2)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -167,7 +167,13 @@ def test_expiry_closes_acceptance_before_abort_and_escalates() -> None:
 
 @pytest.mark.parametrize(
     "missing",
-    ["leader_reaped", "descendants_empty", "descriptors_closed", "listeners_absent", "work_stopped"],
+    [
+        "leader_reaped",
+        "descendants_empty",
+        "descriptors_closed",
+        "listeners_absent",
+        "work_stopped",
+    ],
 )
 def test_incomplete_cleanup_evidence_blocks_permanently(missing: str) -> None:
     supervisor, driver, clock = fixture()
@@ -218,3 +224,22 @@ def test_wrong_owner_and_failed_abort_never_become_clean() -> None:
     assert supervisor.poll() == CleanupState.KILL
     driver.evidence = complete_evidence()
     assert supervisor.poll() == CleanupState.BLOCKED
+
+
+def test_external_close_cancels_active_exchange_without_waiting_for_deadline() -> None:
+    async def run() -> None:
+        channel, peer = PrivateChannel.pair()
+        loop = asyncio.get_running_loop()
+        try:
+            task = asyncio.create_task(channel.exchange(CANCEL, loop.time() + 60))
+            await asyncio.wait_for(peer_read(peer, len(encode_frame(CANCEL))), timeout=2)
+            channel.close()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+            with pytest.raises(FrameError):
+                await channel.exchange(CANCEL, loop.time() + 2)
+        finally:
+            channel.close()
+            peer.close()
+
+    asyncio.run(run())
