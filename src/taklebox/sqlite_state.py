@@ -1103,20 +1103,23 @@ class SQLiteStateStore:
     def reconcile_ledger(self, record: ReconciliationRecord) -> StateSnapshot:
         """Bind reviewed evidence to original UNKNOWN in the same state transaction."""
         with self._transaction():
-            intent, status, terminal = self._stored_intent(record.terminal.key)
-            if status != ExecutionStatus.UNKNOWN.value or terminal is None:
-                raise StateError("reconciliation requires historical UNKNOWN")
-            _, history, _ = self._ledger_history(intent.scope, intent.key.run_id)
-            event = self._reconciled_event(
-                intent,
-                terminal,
-                record,
-                history,
-                len(history) + 1,
-            )
-            updated = self._reconcile(record)
-            self._append_ledger(intent.scope, intent.key.run_id, (event,))
-            return updated
+            return self._reconcile_ledger(record)
+
+    def _reconcile_ledger(self, record: ReconciliationRecord) -> StateSnapshot:
+        intent, status, terminal = self._stored_intent(record.terminal.key)
+        if status != ExecutionStatus.UNKNOWN.value or terminal is None:
+            raise StateError("reconciliation requires historical UNKNOWN")
+        _, history, _ = self._ledger_history(intent.scope, intent.key.run_id)
+        event = self._reconciled_event(
+            intent,
+            terminal,
+            record,
+            history,
+            len(history) + 1,
+        )
+        updated = self._reconcile(record)
+        self._append_ledger(intent.scope, intent.key.run_id, (event,))
+        return updated
 
     def recover(self, scope: StateScope, observed_at: datetime) -> tuple[DispatchIntent, ...]:
         """Conservative restart recovery; requires exclusive trusted serial ownership."""
@@ -1281,3 +1284,20 @@ def recover_closed_ledger(
         pending = sum(store._stored_intent(intent.key)[1] == "PENDING" for intent in unresolved)
         recovered = store._recover(scope, observed_at, ledger=True)
         return pending, len(recovered)
+
+
+def reconcile_closed_ledger(
+    path: Path,
+    record: ReconciliationRecord,
+    expected_identity: tuple[int, int, int, int, int],
+) -> int:
+    """Apply reviewed ledger evidence after backup under exclusive ownership."""
+    if _inspection_source(path) != expected_identity:
+        raise StateError("reconciliation source changed")
+    with closing(SQLiteStateStore(path, existing_only=True)) as store, store._transaction():
+        if _inspection_source(path) != expected_identity:
+            raise StateError("reconciliation source changed")
+        updated = store._reconcile_ledger(record)
+        if store._unresolved(record.scope):
+            raise StateError("reconciliation scope remains blocked")
+        return updated.version

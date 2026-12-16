@@ -458,3 +458,42 @@ def test_ledger_recovery_refuses_unsafe_sources_and_wrong_scope() -> None:
         assert not result.stdout
         assert result.stderr == "taklebox: operation failed\n"
         assert path.read_bytes() == before
+
+
+def test_ledger_reconcile_refuses_invalid_review_files() -> None:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "state.sqlite3"
+        _ledger_database(path)
+        original = path.read_bytes()
+        backup = root / "backup"
+        review = root / "review"
+        review.touch(mode=0o600)
+        review.write_bytes(b"synthetic-private-content")
+        link = root / "link"
+        link.symlink_to(review)
+        fifo = root / "fifo"
+        os.mkfifo(fifo)
+        oversized = root / "oversized"
+        oversized.touch(mode=0o600)
+        with oversized.open("wb") as stream:
+            stream.truncate(64 * 1024 + 1)
+        args = (
+            "ledger",
+            "reconcile",
+            *_recovery_args(path, backup)[2:],
+            "--confirm-reviewed",
+            "--review",
+        )
+        for source in (review, link, fifo, oversized, root, root / "missing"):
+            result = invoke(*args, str(source))
+            assert result.returncode == 1
+            assert not result.stdout
+            assert result.stderr == "taklebox: operation failed\n"
+            assert not backup.exists()
+            assert path.read_bytes() == original
+        review.chmod(0o644)
+        result = invoke(*args, str(review))
+        assert result.returncode == 1
+        assert not backup.exists()
+        assert path.read_bytes() == original
