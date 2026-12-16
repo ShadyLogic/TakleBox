@@ -459,7 +459,8 @@ def test_ledger_expired_result_never_dispatches_or_refunds(tmp_path: Path) -> No
         assert fixture.leases[0].closed
         assert runner.transport.calls == fixture.parsed == 0
         assert report.budget is not None
-        assert report.budget.reserved_input_tokens == len(fixture.render_tokens(fixture.requests[0]))
+        expected = len(fixture.render_tokens(fixture.requests[0]))
+        assert report.budget.reserved_input_tokens == expected
         assert report.budget.reserved_output_tokens == 2
         events = store.query_ledger_events(SCOPE, "run")
         assert EventKind.PROPOSED not in {event.kind for event in events}
