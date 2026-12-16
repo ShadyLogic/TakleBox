@@ -82,5 +82,13 @@ uv run --locked --no-sync taklebox discover examples/agent.yaml --server fixture
 
 Validation and the fixed in-memory demo are offline. Discovery requires a configured literal loopback endpoint and explicit server selection; the example does not start a server. Discovery exposes metadata only, not callable authority. No real inference or live tool execution command is enabled. Do not deploy or provide credentials. See [CLI verification](docs/verification/m1-cli.md) for limitations.
 
+M5.2c introduces offline replay of an existing exact canonical run export:
+
+```sh
+uv run --locked --no-sync taklebox replay /path/to/run-export.json
+```
+
+Use an operator-selected quiescent regular file in a trusted local directory. The command validates the original export and prints only the bounded historical report (not raw evidence or reconstructed state). It does not open a database or dispatch tools. Exit 0 means replay validated, not that the historical run succeeded. See [offline operator replay](docs/verification/m5-offline-replay-cli.md).
+
 ## License
  TakleBox is private and has no project license by maintainer decision (2026-12-14). No LICENSE file or open-source grant is intended. Third-party dependency license obligations remain applicable.

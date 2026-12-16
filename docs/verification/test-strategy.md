@@ -66,3 +66,5 @@ M4 accepted and promoted via PRs #62 and #63; see [final receipt](m4-acceptance.
 M5.0 accepted via PR #64 (candidate CI 49660694964, integrated 49660915670, both jobs PASS, zero differences). M5.1 [baseline receipt](m5-blocbird-baseline.md) technical PASS per host report, maintainer acceptance proposed. M5.2 [accounting feasibility](m5-accounting-feasibility.md) first; live execution BLOCKED, no synthetic accounting substitution.
 
 M5.1 PR #65 acceptance and integrated CI PASS. M5.2a feasibility investigation complete per operator receipt; no trusted preflight established. [ADR 0007 design review](../decisions/0007-prepared-local-inference.md) proposed, E1-E5 NOT RUN. Existing Ollama unsupported behavior retained; no live execution approval.
+
+M5.2c offline [replay CLI](m5-offline-replay-cli.md) candidate: same validated historical report, bounded regular-file input, no database/recovery/provider/dispatch access. This independent operator increment precedes live accounting implementation; remaining CLI inspection/export, recovery and M5.2b/d/e NOT RUN.

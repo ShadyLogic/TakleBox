@@ -1,6 +1,6 @@
 # ADR 0007: Prepared local inference design review
 
-Status: PROPOSED. M5.2a investigation complete, trusted accounting and live execution BLOCKED. This decision requests a paper/source design and security review only. It is not approval of an implementation, fork, upstream submission, build or host experiment. See [feasibility receipt](../verification/m5-accounting-feasibility.md) and [ADR 0006](0006-local-runtime-reference-integration.md).
+Status: DESIGN REVIEW AUTHORIZED via PR #66 (candidate CI 49717284738 and integrated CI 49722458900 PASS both jobs, zero differences). M5.2a investigation complete, trusted accounting and live execution BLOCKED. This decision requests a paper/source design and security review only. It is not approval of an implementation, fork, upstream submission, build or host experiment. See [feasibility receipt](../verification/m5-accounting-feasibility.md) and [ADR 0006](0006-local-runtime-reference-integration.md).
 
 ## Proposed boundary
 
@@ -30,3 +30,5 @@ Return a proposed experiment plan with exact source/build selection, change surf
 | E5 live session | Separate authorization after E1-E4 and applicable operator gates; same ledger executor, real model allowed synthetic read and refused proposal, no refused dispatch, replay equivalence. |
 
 Isolation experiment requires explicit approval for a private verified copy on mounted storage, egress-denied rootless process namespace, cloud disabled, no shared model writes, rechecked resources, and cleanup of only owned processes/files. No real credentials, remote MCP, deployment, settings change or new exception. Full public-history audit remains outstanding.
+
+The first independent operator increment is [offline replay CLI](../verification/m5-offline-replay-cli.md); no provider or core modification and no live run. The design and security review itself remains NOT RUN beyond the operator feasibility report. No implementation authorization implied.
