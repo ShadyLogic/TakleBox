@@ -62,3 +62,5 @@ M4.5b [legacy and runtime restore](m4-restore.md) merged and verified; M4.6 [com
 M4.6 [composed security matrix](m4-security-matrix.md) merged and verified, both required jobs PASS on candidate and integrated dev; [M4 acceptance review](m4-acceptance.md) proposed, maintainer approval and promotion pending. No live service, production accounting or deployment verification.
 
 M4 accepted and promoted via PRs #62 and #63; see [final receipt](m4-acceptance.md). [M5 design](../decisions/0006-local-runtime-reference-integration.md) and [BLOCBIRD baseline runbook](m5-blocbird-baseline.md) proposed. M5 local runtime, real inference and reference integration tests NOT RUN. Local inference and same ledger-enabled executor are mandatory, not replaceable with an offline fixture demo.
+
+M5.0 accepted via PR #64 (candidate CI 49660694964, integrated 49660915670, both jobs PASS, zero differences). M5.1 [baseline receipt](m5-blocbird-baseline.md) technical PASS per host report, maintainer acceptance proposed. M5.2 [accounting feasibility](m5-accounting-feasibility.md) first; live execution BLOCKED, no synthetic accounting substitution.

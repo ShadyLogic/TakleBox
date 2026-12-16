@@ -1,6 +1,6 @@
 # ADR 0006: Local runtime first, isolated reference integration
 
-Date: 2026-12-15. Status: PROPOSED for maintainer review. M4 accepted and promoted; this candidate records closure and M5 design only. Implementation and host validation NOT RUN.
+Date: 2026-12-15. Status: ACCEPTED via PR #64, candidate CI 49660694964 and integrated CI 49660915670 PASS both jobs, zero differences. M4 closure complete. M5.1 technical baseline PASS; maintainer acceptance proposed. M5.2 live execution BLOCKED.
 
 ## Decision
 
@@ -27,3 +27,15 @@ Build on a fresh user-owned checkout, Python 3.12 and committed uv lock. No syst
 | M5.6 | Separately authorized supervised live reference visit, verified check-in/actions/departure with fresh identity and bounded grants, sanitized receipts; formal scoped acceptance and reviewed promotion |
 
 Split independent risk boundaries as needed, keep both exact CI jobs and integrated receipts. Model weights or dependencies acquired only with authorization; no fixed model selection in this decision. Hardware utilization is measured, not assumed; acceleration preferred when available, no performance target without evidence. M5 is supervised development, not unattended or production deployment (M8), persistent identity (M7), concurrency or scheduling. No direct changes to live host infrastructure or service, no external writes/real credentials until explicit operator approval and prerequisite gates. Existing E-M1-01 remains procedural; no new exception. No license, visibility, billing or settings changes.
+
+## M5.2 operator usability gates (proposed)
+
+| Increment | Required evidence |
+| --- | --- |
+| M5.2a | [Accounting feasibility](../verification/m5-accounting-feasibility.md): version-pinned complete pre-truncation bound, effective context, exact request/runner identity, isolated local-only endpoint plan. No generation or execution enabled by feasibility receipt. Implement and test only a reviewed supported mechanism; unsupported remains fail closed. |
+| M5.2b | Configuration-driven supervised CLI, explicit literal loopback provider and one disposable synthetic MCP target, validated config and policy, exact discovered schema, same executor/ledger, bounded interactive effective-action review, absent/expired approval denial and freshness checks. |
+| M5.2c | Scoped read-only ledger inspection/export and offline replay; explicit recovery and reviewed reconciliation CLI, serial ownership, pending/UNKNOWN retained, no retry, fixed diagnostics. |
+| M5.2d | Credential lifecycle and authorized recovery design and tests: no plaintext store, no rebinding or recapture on restart without explicit reviewed evidence, missing/stale reference denied; first synthetic session credential-free. Durable backend or domain recovery mechanism separately reviewed before real credentials; full persistent identity remains M7. |
+| M5.2e | Complete real local model session on isolated endpoint through existing ledger executor; one allowed synthetic read and a refused invalid/ungranted proposal with no dispatch, actual native tool calls, bounded approval, replay and durable evidence equivalence, resource measurement. |
+
+M5.2a is first priority. Independent CLI/inspection work may proceed after the feasibility decision but may not enable live execution before all relevant gates. No Divebots-specific implementation before M5.2/M5.3 PASS. No new provider substitution for mandatory Ollama without explicit maintainer decision. No new dependencies, source build, patch to Ollama, model download, shared daemon changes or host privilege changes authorized by this documentation.
