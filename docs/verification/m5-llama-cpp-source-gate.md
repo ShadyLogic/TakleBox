@@ -39,3 +39,7 @@ The independent count and fresh generation path, together with queue/first-evalu
 | E5 | BLOCKED |
 
 Do not acquire, compile or launch this stock candidate merely to reproduce the missing guarantee. Do not weaken R06/R10, redefine expiry, implement a maintained fork, or publish private operator evidence. No production code, dependency, host, model, service or upstream change; no real inference or MCP dispatch. Source review only. A new candidate or architecture requires maintainer review with the same invariants, evidence plan, maintenance ownership, provenance and separate host-action authorization. Consider a supported embeddable engine/library with a TakleBox-owned admission/evaluation boundary as a design question, or a supported upstream prepared-request API; neither is qualified or selected by this receipt. M5 acceptance remains BLOCKED.
+
+## PR #76 integrated receipt
+
+Candidate e2c7b1c7e67a6f259b38a4f043541c7d5464fce0 [CI 49862090078](https://github.com/ShadyLogic/TakleBox/actions/runs/49862090078) and integrated dev a3bddd7312fb1a1880f9182157e41a9a5e4bf4dd [CI 49862332759](https://github.com/ShadyLogic/TakleBox/actions/runs/49862332759) both PASS sdk-spike and package-checks, zero file differences, dev preserved and main unchanged at ea6ce4b60ed0e2e56ae655d54d65edb1d00f1215. Stock native chat source gate BLOCKED; no further experiments on that path. [ADR 0009 proposal](../decisions/0009-library-backed-worker-review.md) is a distinct design question requiring review.
