@@ -43,3 +43,7 @@ No runtime code, tests, dependencies, lock, schema or host changes in this ADR p
 ## Source review outcome (2026-12-16)
 
 PR #77 integrated and verified. Maintainer confirmed read-only upstream source inspection authorization. [Library-backed source gate](../verification/m5-library-backed-source-gate.md) is BLOCKED under the unchanged first-evaluation expiry invariant: the pinned CPU abort callback runs after a computation node and the observation callback is not a pre-computation veto. Direct token/batch and context APIs are useful but insufficient. Do not build/launch this path. E2-E4 experiments NOT RUN; E5 BLOCKED. No new exception or implicit requirement reinterpretation.
+
+## Subsequent deadline decision (2026-12-16)
+
+[ADR 0010](0010-inference-admission-deadline.md) records the maintainer-approved replacement of physical first-computation expiry with atomic on-time admission, bounded cancellation/cleanup and rejection of late results. Earlier source-gate findings are historical under the former requirement, not qualification. Preserve all other invariants. Reassess the library-backed worker under the new contract; stock HTTP admission remains blocked. No build or live execution authorized.
