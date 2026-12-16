@@ -4,6 +4,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -18,10 +19,12 @@ from taklebox.core.contracts import (
     InferenceRequest,
     InferenceResult,
     JsonObject,
+    Message,
     OperationContext,
     ProviderCapabilities,
     ProviderInputAccounting,
     RawToolResult,
+    Role,
     TokenUsage,
     ToolDescriptor,
     ToolProposal,
@@ -89,6 +92,59 @@ class Provider:
                 proposals=self.proposals,
             )
         return InferenceResult(request.context, FinishReason.STOP, "untrusted-text-canary")
+
+
+class PreparedProvider(Provider):
+    """One-shot synthetic preparation oracle, not a real provider or server proof."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.clock: Callable[[], float] = asyncio.get_running_loop().time
+        self.ready: InferenceRequest | None = None
+        self.closed = False
+        self.busy = False
+        self.discarded = 0
+        self.sends = 0
+        self.evaluations = 0
+
+    def discard(self) -> None:
+        if self.ready is not None:
+            self.discarded += 1
+        self.ready = None
+
+    def close(self) -> None:
+        self.closed = True
+        self.discard()
+
+    async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting | None:
+        if self.closed or self.busy:
+            raise RuntimeError("fixture preparation unavailable")
+        self.discard()
+        if self.clock() >= request.context.deadline:
+            raise TimeoutError
+        evidence = await super().account_input(request)
+        self.ready = request
+        return evidence
+
+    async def generate(self, request: InferenceRequest) -> InferenceResult:
+        if (
+            self.closed
+            or self.busy
+            or self.ready is not request
+            or self.clock() >= request.context.deadline
+        ):
+            self.discard()
+            raise RuntimeError("fixture admission refused")
+        # Consume before the first suspension; failures cannot restore admission.
+        self.ready = None
+        self.busy = True
+        self.sends += 1
+        try:
+            await asyncio.sleep(0)
+            self.evaluations += 1
+            return await super().generate(request)
+        finally:
+            self.busy = False
 
 
 class Transport:
@@ -599,3 +655,128 @@ class LedgerExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.report.stop, StopReason.CANCELLED)
         self.assertEqual(provider.requests, [])
         self.assertEqual(transport.calls, 0)
+
+    async def _run_prepared(
+        self,
+        provider: PreparedProvider,
+        transport: Transport,
+        *,
+        limits: BudgetLimits = _DEFAULT_LIMITS,
+    ) -> RunReport:
+        try:
+            return await self._run(provider, transport, limits=limits)
+        finally:
+            provider.close()
+
+    async def test_prepared_exact_request_consumed_once_in_ledger(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        report = await self._run_prepared(provider, transport)
+        self.assertEqual(report.stop, StopReason.COMPLETE)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 2)
+        self.assertEqual(provider.evaluations, 2)
+        self.assertEqual(transport.calls, 1)
+        self.assertEqual(provider.discarded, 0)
+        self.assertTrue(provider.closed)
+        self.assertIsNone(provider.ready)
+        for sent, counted in zip(provider.requests, provider.accounted, strict=True):
+            self.assertIs(sent, counted)
+        replay = replay_export(self.store.export_ledger_run(SCOPE, "run"))
+        self.assertEqual(replay.snapshot, self.store.load(SCOPE))
+        self.assertNotIn("canary", replay.report)
+        with self.assertRaises(RuntimeError):
+            await provider.generate(provider.requests[-1])
+        self.assertEqual(provider.sends, 2)
+
+    async def test_prepared_stale_policy_disposes_without_send(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        account = provider.account_input
+
+        async def change(request: InferenceRequest) -> ProviderInputAccounting | None:
+            evidence = await account(request)
+            self.policy = replace(self.policy, grants=())
+            return evidence
+
+        with patch.object(provider, "account_input", side_effect=change):
+            report = await self._run_prepared(provider, transport)
+        self.assertEqual(report.stop, StopReason.DENIED)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 0)
+        self.assertEqual(provider.evaluations, 0)
+        self.assertEqual(transport.calls, 0)
+        self.assertEqual(provider.discarded, 1)
+        self.assertIsNone(provider.ready)
+        self.assertTrue(provider.closed)
+        history = self.store.query_ledger_events(SCOPE, "run")
+        self.assertEqual(history[-1].reason, EventReason.STALE)
+
+    async def test_prepared_cumulative_limit_disposes_second_admission(self) -> None:
+        provider = PreparedProvider()
+        transport = Transport()
+        limits = BudgetLimits(max_total_tokens=1000, max_output_tokens=64)
+        report = await self._run_prepared(provider, transport, limits=limits)
+        self.assertEqual(report.stop, StopReason.LIMIT)
+        self.assertEqual(report.ledger_coverage, LedgerCoverage.STOPPED)
+        self.assertEqual(provider.sends, 1)
+        self.assertEqual(provider.evaluations, 1)
+        self.assertEqual(transport.calls, 1)
+        self.assertEqual(len(provider.accounted), 2)
+        self.assertEqual(provider.discarded, 1)
+        self.assertTrue(provider.closed)
+        self.assertIsNone(provider.ready)
+        assert report.budget is not None
+        self.assertEqual(report.budget.stop, BudgetStop.TOKENS)
+        self.assertEqual(report.budget.reserved_input_tokens, provider.bound(provider.requests[0]))
+
+    async def test_prepared_replacement_expiry_and_competing_consumers(self) -> None:
+        provider = PreparedProvider()
+        original = InferenceRequest(
+            OperationContext("run", "turn", asyncio.get_running_loop().time() + 5),
+            (
+                Message(Role.USER, "fixture"),
+                Message(Role.ASSISTANT, proposals=(PROPOSAL,)),
+                Message(Role.TOOL, "result", tool_call_id=PROPOSAL.call_id),
+            ),
+            token_budget=64,
+        )
+        changed = replace(
+            original,
+            messages=(
+                original.messages[0],
+                Message(Role.ASSISTANT, proposals=(replace(PROPOSAL, call_id="changed"),)),
+                Message(Role.TOOL, "result", tool_call_id="changed"),
+            ),
+        )
+        try:
+            await provider.account_input(original)
+            await provider.account_input(changed)
+            self.assertEqual(provider.discarded, 1)
+            with self.assertRaises(RuntimeError):
+                await provider.generate(original)
+            self.assertEqual(provider.sends, 0)
+            await provider.account_input(original)
+            with self.assertRaises(RuntimeError):
+                await provider.generate(replace(original))
+            self.assertEqual(provider.sends, 0)
+            await provider.account_input(original)
+            with (
+                patch.object(provider, "clock", return_value=original.context.deadline),
+                self.assertRaises(RuntimeError),
+            ):
+                await provider.generate(original)
+            self.assertEqual(provider.sends, 0)
+            await provider.account_input(original)
+            results = await asyncio.gather(
+                provider.generate(original),
+                provider.generate(original),
+                return_exceptions=True,
+            )
+            self.assertEqual(sum(isinstance(result, InferenceResult) for result in results), 1)
+            self.assertEqual(sum(isinstance(result, RuntimeError) for result in results), 1)
+            self.assertEqual(provider.sends, 1)
+            self.assertEqual(provider.evaluations, 1)
+            self.assertIsNone(provider.ready)
+        finally:
+            provider.close()

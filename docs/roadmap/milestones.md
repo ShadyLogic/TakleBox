@@ -9,7 +9,7 @@ Status as of 2026-12-15: Phase 0 recorded; [M0 accepted and promoted](../verific
 | M2 Controlled execution | Projected/final schema checks, deny-by-default, approval binding, budgets, cancellation, negative security tests; no unsafe live writes | R03-R06 |
 | M3 Credentials/state | Secret reference capture/injection/redaction, verified transitions, durable intent, unknown outcomes, crash and canary tests | R07-R09 |
 | M4 Ledger/context/replay | Atomic event/delta persistence, sanitized replay, context limit tests, evidence-grounded reports and restore tests | R08-R11 |
-| M5 Local runtime / Divebots reference | Verified BLOCBIRD build, local Ollama controlled ledger-enabled synthetic MCP run, configurable model, service-independent runtime, reference profile, negative fixtures and separately authorized supervised live visit | R01,R02,R03-R12,R20 |
+| M5 Local runtime / Divebots reference | Verified BLOCBIRD build, qualified local inference through the controlled ledger-enabled synthetic MCP run, configurable provider/model, service-independent runtime, reference profile, negative fixtures and separately authorized supervised live visit | R01,R02,R03-R12,R20 |
 | M6 Unrelated MCP | Independent read-only fixture server and, if authorized, real unrelated server; no core code changes required to integrate; same policy/ledger tests | R01,R13 |
 | M7 Persistent memory | Opt-in per-agent memory, provenance, retention/delete, identity reclaim using scoped secret, cross-session tests | R14 |
 | M8 Isolation | Rootless deployment, egress and mount restrictions, least privilege, threat review, negative isolation tests | R15 |
@@ -31,4 +31,4 @@ M5.1 PR #65 accepted and verified. [M5.2a feasibility investigation](../verifica
 
 Independent operator work: [M5.2c offline replay CLI](../verification/m5-offline-replay-cli.md) candidate, ahead of remaining live-gated M5.2 work. ADR 0007 design review authorized via PR #66; accounting and live execution remain BLOCKED.
 
-M5.2c offline replay CLI PR #67 verified. [Ledger inspection/export CLI](../verification/m5-ledger-cli.md) candidate; recovery/reconciliation separate. ADR 0007 design review remains outstanding; live execution BLOCKED.
+M5.2c replay and [ledger inspection/export CLI](../verification/m5-ledger-cli.md) PRs #67-68 verified; recovery/reconciliation separate. ADR 0007 review complete. Maintainer approved [ADR 0008 provider-neutral qualification](../decisions/0008-qualified-local-inference.md); [E1 offline contract tests](../verification/m5-e1-prepared-contract.md) candidate. Restricted standalone llama.cpp proof approved in principle; no live execution, fork, installation or model load authorized by this PR. Qualified local inference remains BLOCKED.

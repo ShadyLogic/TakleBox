@@ -70,3 +70,5 @@ M5.1 PR #65 acceptance and integrated CI PASS. M5.2a feasibility investigation c
 M5.2c offline [replay CLI](m5-offline-replay-cli.md) candidate: same validated historical report, bounded regular-file input, no database/recovery/provider/dispatch access. This independent operator increment precedes live accounting implementation; remaining CLI inspection/export, recovery and M5.2b/d/e NOT RUN.
 
 M5.2c replay CLI PR #67 integrated and verified; 281 tests and 448 subtests. [Ledger inspection/export CLI](m5-ledger-cli.md) candidate uses existing historical validator and read-only v3 opening, create-only private export. Recovery/reconciliation and live execution NOT RUN.
+
+M5.2c ledger inspection/export PR #68 verified (285 tests, 448 subtests). ADR 0007 review complete; [ADR 0008](../decisions/0008-qualified-local-inference.md) records maintainer-approved provider-neutral qualification. [E1 offline prepared-request contract](m5-e1-prepared-contract.md) candidate adds synthetic lifecycle tests; E2-E5 NOT RUN, real accounting/live execution BLOCKED.
