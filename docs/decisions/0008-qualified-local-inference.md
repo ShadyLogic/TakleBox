@@ -28,3 +28,7 @@ Restricted feasibility is approved in principle; any dependency/source build, mo
 The maintainer-approved [remote source review](../verification/m5-llama-cpp-source-gate.md) authenticated the GitHub revision and confirmed the stock native text chat path lacks the required atomic prepared-request consumption and queued expiry before first evaluation. Stop at source gate BLOCKED; E2-E4 experiments NOT RUN and E5 BLOCKED. No build, launch, fork or relaxed gate. Provider-neutral architecture remains accepted. Any alternative, including a supported library with a harness-owned evaluation boundary, requires a distinct reviewed design and evidence plan; no alternative selected or implementation authorized here.
 
 [ADR 0009 proposal](0009-library-backed-worker-review.md) sets out the distinct library-backed worker design and source-review gate for maintainer consideration. It does not supersede the accepted invariants, qualify a library or authorize source acquisition, implementation or host experiments.
+
+## Subsequent deadline decision (2026-12-16)
+
+[ADR 0010](0010-inference-admission-deadline.md) records the maintainer-approved replacement of physical first-computation expiry with atomic on-time admission, bounded cancellation/cleanup and rejection of late results. Earlier source-gate findings are historical under the former requirement, not qualification. Preserve all other invariants. Reassess the library-backed worker under the new contract; stock HTTP admission remains blocked. No build or live execution authorized.

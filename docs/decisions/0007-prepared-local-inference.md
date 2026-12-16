@@ -32,3 +32,7 @@ Return a proposed experiment plan with exact source/build selection, change surf
 Isolation experiment requires explicit approval for a private verified copy on mounted storage, egress-denied rootless process namespace, cloud disabled, no shared model writes, rechecked resources, and cleanup of only owned processes/files. No real credentials, remote MCP, deployment, settings change or new exception. Full public-history audit remains outstanding.
 
 The first independent operator increment is [offline replay CLI](../verification/m5-offline-replay-cli.md); no provider or core modification and no live run. The design/security review is complete. [ADR 0008](0008-qualified-local-inference.md) records the maintainer's decision; [E1 offline candidate](../verification/m5-e1-prepared-contract.md) starts contract testing, not provider qualification.
+
+## Subsequent deadline decision (2026-12-16)
+
+[ADR 0010](0010-inference-admission-deadline.md) records the maintainer-approved replacement of physical first-computation expiry with atomic on-time admission, bounded cancellation/cleanup and rejection of late results. Earlier source-gate findings are historical under the former requirement, not qualification. Preserve all other invariants. Reassess the library-backed worker under the new contract; stock HTTP admission remains blocked. No build or live execution authorized.

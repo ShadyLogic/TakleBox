@@ -57,3 +57,5 @@ M4.5a candidate adds trusted local taklebox.backup.backup_database(source, desti
 M4.5b extends the trusted backup and restore APIs to exact supported legacy v1/v2 schemas, with full typed validation on a separate disposable migrated copy. The published backup/restore retains its manifest schema version; migration is explicit on opening a working copy, not on restore. See [legacy and runtime restoration](../verification/m4-restore.md).
 
 M4.6 composed security matrix merged and verified; [M4 acceptance review](../verification/m4-acceptance.md) records the synthetic implementation baseline and pending maintainer acceptance. No additional live-provider, storage or execution interface is authorized.
+
+M5 inference admission contract: [ADR 0010](../decisions/0010-inference-admission-deadline.md) requires same-worker atomic single-use admission before expiry, exact prepared input and capacity binding, bounded cancellation/cleanup, and late-result rejection. No new provider port or implementation is accepted by this decision.

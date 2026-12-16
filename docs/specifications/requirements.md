@@ -32,3 +32,5 @@ Local-first; no mandatory cloud account. Explicit authorization for remote data 
 A tool being discoverable does not imply approval to use it. Basic generic support is limited to compatible server capabilities and transports; unsupported MCP features must be reported, not silently emulated. No unrestricted host execution, automatic server installation, training, GUI or distributed execution in initial releases.
 
 Maintainer decision 2026-12-16: [ADR 0008](../decisions/0008-qualified-local-inference.md) supersedes the provider-specific M5 Ollama gate. R06/R10 and all other security requirements are unchanged. No provider qualifies by name, isolation alone or mock evidence.
+
+Maintainer-approved [ADR 0010](../decisions/0010-inference-admission-deadline.md) defines R06 inference deadline enforcement as atomic on-time admission, bounded cancellation/cleanup and rejection of late results. No expired queued admission; valid admitted isolated compute may start late due to scheduling. R10 exact accounting and all tool authorization/dispatch deadlines remain unchanged. No qualified provider yet.

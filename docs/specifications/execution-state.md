@@ -51,3 +51,5 @@ Run budgets include attempted and dispatched calls, consecutive errors, elapsed 
 [ADR 0005](../decisions/0005-ledger-context-replay.md) proposes typed lifecycle records and same-store atomic event/state persistence, bounded deterministic context, offline evidence replay and restore. It does not change existing runtime authority or claim M4 implemented. Legacy M3 records remain explicitly partial evidence, not reconstructed full ledger history. M4 acceptance NOT RUN.
 
 M4.4b candidate reports original terminal and separately linked recovery/review observations, incomplete prefixes and pre-ledger gaps. Intent is not invocation; protocol evidence is not application success. See [offline replay](../verification/m4-replay.md).
+
+Inference admission is not tool authorization. [ADR 0010](../decisions/0010-inference-admission-deadline.md) permits residual late physical computation only after valid on-time admission; late/canceled output cannot progress to proposal/dispatch. Existing action approvals, deadlines, intent and UNKNOWN semantics are unchanged.
