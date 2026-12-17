@@ -218,9 +218,7 @@ def preflight(owner: str, directory: Path, progress: ProbeProgress) -> None:
         scope.close()
 
 
-def run_fixture(
-    owner: str, directory: Path, *, progress: ProbeProgress | None = None
-) -> None:
+def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None = None) -> None:
     """One tiny standalone C1 smoke, only inside the exact dedicated user unit.
 
     Require a canonical directory on non-root storage; the operator must

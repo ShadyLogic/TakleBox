@@ -380,6 +380,16 @@ def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
         patch("taklebox.providers.worker_cgroup._write", side_effect=write),
         patch("taklebox.providers.worker_cgroup.os.mkdir", side_effect=make_leaf),
     ):
+        with (
+            patch(
+                "taklebox.providers.worker_cgroup.os.getxattr",
+                side_effect=OSError("private-path-canary"),
+            ),
+            pytest.raises(ContainmentError) as caught,
+        ):
+            ExclusiveScope(OWNER)
+        assert caught.value.check == ScopeCheck.DELEGATION
+        assert not writes
         scope = ExclusiveScope(OWNER)
         try:
             scope.create()
@@ -487,4 +497,5 @@ def test_preflight_does_not_echo_exception_text(
         ),
     ):
         assert main() == 1
-    assert capsys.readouterr().out == "BLOCKED: stage=storage scope=unspecified; stop and reconcile\n"
+    expected = "BLOCKED: stage=storage scope=unspecified; stop and reconcile\n"
+    assert capsys.readouterr().out == expected
