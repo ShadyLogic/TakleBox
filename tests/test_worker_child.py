@@ -6,10 +6,15 @@ import signal
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 import pytest
 
-from taklebox.providers.worker_child import ChildEvidenceError, OwnedChild
+from taklebox.providers.worker_child import (
+    ChildEvidenceError,
+    OwnedChild,
+    require_owner_runtime,
+)
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState, CleanupSupervisor
 from taklebox.providers.worker_watchdog import watch_cleanup
 
@@ -232,3 +237,44 @@ def test_normal_exit_is_observed_and_reaped_without_signaling() -> None:
         child.close()
     finally:
         finish_fixture(process, child)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pidfd_open",
+        "waitid",
+        "P_PIDFD",
+        "WEXITED",
+        "WNOHANG",
+        "WNOWAIT",
+        "CLD_EXITED",
+        "CLD_KILLED",
+        "CLD_DUMPED",
+    ],
+)
+def test_owner_runtime_rejects_missing_os_capability(name: str) -> None:
+    with patch.object(os, name, None), pytest.raises(ChildEvidenceError):
+        require_owner_runtime()
+
+
+def test_owner_runtime_rejects_missing_signal_capability() -> None:
+    with patch.object(signal, "pidfd_send_signal", None), pytest.raises(ChildEvidenceError):
+        require_owner_runtime()
+
+
+def test_owner_runtime_self_pidfd_only() -> None:
+    with (
+        patch.object(os, "pidfd_open", return_value=42) as open_fd,
+        patch.object(os, "close") as close_fd,
+        patch.object(signal, "pidfd_send_signal") as send,
+    ):
+        require_owner_runtime()
+    open_fd.assert_called_once_with(os.getpid())
+    close_fd.assert_called_once_with(42)
+    send.assert_not_called()
+
+
+def test_owner_runtime_rejects_kernel_denial() -> None:
+    with patch.object(os, "pidfd_open", side_effect=OSError()), pytest.raises(ChildEvidenceError):
+        require_owner_runtime()

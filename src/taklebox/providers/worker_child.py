@@ -3,13 +3,55 @@
 import os
 import signal
 import subprocess
+from enum import StrEnum
+
+
+class ChildCheck(StrEnum):
+    UNSPECIFIED = "unspecified"
+    PIDFD_OPEN = "pidfd-open"
+    PIDFD_WAIT = "pidfd-wait"
 
 
 class ChildEvidenceError(RuntimeError):
     """Fixed owner-side diagnostic; no process or command details."""
 
-    def __init__(self) -> None:
+    def __init__(self, check: ChildCheck = ChildCheck.UNSPECIFIED) -> None:
         super().__init__("owned child identity or reaping evidence unavailable")
+        self.check = check
+
+
+def require_owner_runtime() -> None:
+    """Check the actual owner interpreter before acquiring any worker.
+
+    Symbol availability and a self pidfd check are prerequisites only, not
+    proof of direct-child signaling, reaping or containment on this host.
+    """
+    if not all(
+        callable(getattr(module, name, None))
+        for module, name in (
+            (os, "pidfd_open"),
+            (os, "waitid"),
+            (signal, "pidfd_send_signal"),
+        )
+    ):
+        raise ChildEvidenceError()
+    for name in (
+        "P_PIDFD",
+        "WEXITED",
+        "WNOHANG",
+        "WNOWAIT",
+        "CLD_EXITED",
+        "CLD_KILLED",
+        "CLD_DUMPED",
+    ):
+        value = getattr(os, name, None)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ChildEvidenceError()
+    try:
+        fd = os.pidfd_open(os.getpid())
+        os.close(fd)
+    except OSError:
+        raise ChildEvidenceError() from None
 
 
 class OwnedChild:
@@ -23,21 +65,21 @@ class OwnedChild:
 
     def __init__(self, process: subprocess.Popen[bytes]) -> None:
         if process.returncode is not None:
-            raise ChildEvidenceError()
+            raise ChildEvidenceError(ChildCheck.PIDFD_OPEN)
         self._process = process
         self._reaped = False
         self._closed = False
         try:
             self._fd = os.pidfd_open(process.pid)
         except (AttributeError, OSError):
-            raise ChildEvidenceError() from None
+            raise ChildEvidenceError(ChildCheck.PIDFD_OPEN) from None
         try:
             # The unreaped direct child cannot have its PID recycled. Verify
             # that this pidfd really is waitable by this parent.
             os.waitid(os.P_PIDFD, self._fd, os.WEXITED | os.WNOHANG | os.WNOWAIT)
         except (AttributeError, OSError):
             os.close(self._fd)
-            raise ChildEvidenceError() from None
+            raise ChildEvidenceError(ChildCheck.PIDFD_WAIT) from None
 
     @property
     def reaped(self) -> bool:
