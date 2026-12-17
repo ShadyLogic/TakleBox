@@ -275,12 +275,17 @@ def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None =
     progress = progress if progress is not None else ProbeProgress()
     progress.stage = ProbeStage.STORAGE
     _check_storage(directory)
-    progress.stage = ProbeStage.OWNER_RUNTIME
-    require_owner_runtime()
     start = time.monotonic_ns()
     boot_ceiling = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 10_000_000_000
     work_deadline = start + 5_000_000_000
     session_deadline = start + 10_000_000_000
+    progress.stage = ProbeStage.OWNER_RUNTIME
+    require_owner_runtime()
+    if (
+        time.monotonic_ns() >= work_deadline
+        or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_ceiling - 5_000_000_000
+    ):
+        raise ContainmentError()
     progress.stage = ProbeStage.SCOPE
     scope = ExclusiveScope(owner)
     try:

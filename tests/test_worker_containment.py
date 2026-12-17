@@ -714,3 +714,76 @@ def test_partial_bootstrap_keeps_incident(
     process.poll.assert_called_once()
     scope.return_value.attach.assert_not_called()
     scope.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", [ProbeStage.NAMESPACE_REFERENCE, ProbeStage.BOOTSTRAP_SPAWN])
+def test_bootstrap_refusal_before_child_creation(tmp_path: Path, stage: ProbeStage) -> None:
+    directory = private_dir(tmp_path)
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch(
+            "taklebox.providers.worker_probe.fixture_argv", return_value=("/usr/bin/bwrap",)
+        ) as argv,
+        patch("taklebox.providers.worker_probe.subprocess.Popen", side_effect=OSError()) as spawn,
+        patch("taklebox.providers.worker_probe.OwnedChild") as own,
+        pytest.raises(OSError),
+    ):
+        if stage == ProbeStage.NAMESPACE_REFERENCE:
+            argv.side_effect = OSError()
+        run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == stage
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    if stage == ProbeStage.NAMESPACE_REFERENCE:
+        spawn.assert_not_called()
+    else:
+        spawn.assert_called_once()
+    own.assert_not_called()
+    scope.return_value.attach.assert_not_called()
+
+
+def test_supervisor_init_failure_reaps_only_through_pinned_owner(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    child = Mock(spec=OwnedChild)
+    child.reap_if_exited.return_value = True
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch("taklebox.providers.worker_probe.fixture_argv", return_value=("/usr/bin/bwrap",)),
+        patch("taklebox.providers.worker_probe.subprocess.Popen", return_value=process),
+        patch("taklebox.providers.worker_probe.OwnedChild", return_value=child),
+        patch("taklebox.providers.worker_probe.CleanupSupervisor", side_effect=ValueError()),
+        pytest.raises(ValueError),
+    ):
+        run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == ProbeStage.SUPERVISOR_INIT
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    process.stdin.write.assert_not_called()
+    process.poll.assert_not_called()
+    child.reap_if_exited.assert_called_once()
+    child.close.assert_called_once()
+    scope.return_value.attach.assert_not_called()
+
+
+def test_unreleased_cleanup_does_not_wait_past_original_deadline() -> None:
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    process.poll.return_value = None
+    with (
+        patch("taklebox.providers.worker_probe.time.monotonic_ns", side_effect=[1, 100]),
+        patch("taklebox.providers.worker_probe.time.clock_gettime_ns", return_value=1),
+        patch("taklebox.providers.worker_probe.time.sleep") as sleep,
+    ):
+        _abort_unreleased(process, None, 100, 100)
+    process.poll.assert_called_once()
+    sleep.assert_called_once()
+    process.kill.assert_not_called()
+    process.terminate.assert_not_called()

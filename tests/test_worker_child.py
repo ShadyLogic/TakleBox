@@ -10,11 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from taklebox.providers.worker_child import (
-    ChildEvidenceError,
-    OwnedChild,
-    require_owner_runtime,
-)
+from taklebox.providers.worker_child import ChildEvidenceError, OwnedChild, require_owner_runtime
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState, CleanupSupervisor
 from taklebox.providers.worker_watchdog import watch_cleanup
 
