@@ -48,7 +48,7 @@ class OwnedWorker(Protocol):
     """Trusted nonblocking driver for exactly one verified owned incarnation.
 
     Calls must be bounded and nonblocking. Observation must come from the
-    owner/OS, never from model or worker claims. No real driver exists here.
+    owner/OS, never from model or worker claims. ProcessWorker implements this contract.
     """
 
     def request_abort(self) -> None: ...

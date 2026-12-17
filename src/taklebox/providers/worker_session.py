@@ -1,8 +1,8 @@
-"""Offline run-owned worker adapter; not registered as a live inference provider."""
+"""Run-owned worker adapter; not registered as a live inference provider."""
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Protocol, Self
 
@@ -55,9 +55,38 @@ class WorkerLease:
             raise SessionError()
 
 
+class RemoteOwner(Protocol):
+    """One independent escalation authority. This endpoint only requests stop."""
+
+    @property
+    def state(self) -> CleanupState: ...
+    def stop(self) -> None: ...
+    async def completion(self) -> CleanupState: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedLease:
+    runner_digest: str
+    window: int
+    channel: WorkerChannel
+    owner: RemoteOwner
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.runner_digest) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", self.runner_digest)
+            or type(self.window) is not int
+            or not 1 <= self.window <= MAX_WINDOW
+        ):
+            raise SessionError()
+
+
+type Factory = Callable[[InferenceRequest], WorkerLease | Awaitable[ManagedLease]]
+
+
 class _Turn:
     def __init__(
-        self, request: InferenceRequest, lease: WorkerLease, session_deadline: float
+        self, request: InferenceRequest, lease: WorkerLease | ManagedLease, session_deadline: float
     ) -> None:
         self.context = request.context
         self.reserve = request.token_budget
@@ -73,16 +102,25 @@ class _Turn:
             return deadline_ns(loop.time())
 
         self.clock = clock
-        self.supervisor = CleanupSupervisor(
-            lease.runner_digest,
-            deadline_ns(request.context.deadline),
-            deadline_ns(session_deadline),
-            lease.driver,
-            self.close_results,
-            lease.channel.close,
-            clock=clock,
-        )
-        self.watcher = asyncio.create_task(watch_cleanup(self.supervisor))
+        self.supervisor: CleanupSupervisor | RemoteOwner
+        if isinstance(lease, ManagedLease):
+            self.supervisor = lease.owner
+            self.watcher = asyncio.create_task(lease.owner.completion())
+        else:
+            self.supervisor = CleanupSupervisor(
+                lease.runner_digest,
+                deadline_ns(request.context.deadline),
+                deadline_ns(session_deadline),
+                lease.driver,
+                self.close_results,
+                lease.channel.close,
+                clock=clock,
+            )
+            self.watcher = asyncio.create_task(watch_cleanup(self.supervisor))
+
+    def stop(self) -> None:
+        self.close_results()
+        self.supervisor.stop()
 
     def close_results(self) -> None:
         self.closed = True
@@ -164,7 +202,7 @@ class _Turn:
 
     async def dispose(self) -> CleanupState:
         """Close synchronously, then retain cleanup across repeated cancellation."""
-        self.supervisor.stop()
+        self.stop()
         cancelled = False
         while True:
             try:
@@ -186,7 +224,7 @@ class _Turn:
 class WorkerSessionProvider:
     """Explicit single-run owner for synthetic, trusted worker factories.
 
-    No live provider selection or launcher. The factory must be nonblocking,
+    No ordinary provider selection. The factory must be nonblocking,
     own partial-failure cleanup, and transfer exactly one fresh isolated lease
     per turn. The parser is trusted local code, not an authority to dispatch.
     Only the existing ledger-controlled path may use this adapter.
@@ -195,7 +233,7 @@ class WorkerSessionProvider:
     def __init__(
         self,
         context: OperationContext,
-        factory: Callable[[InferenceRequest], WorkerLease],
+        factory: Factory,
         parse: Callable[[InferenceRequest, tuple[int, ...]], InferenceResult],
     ) -> None:
         deadline_ns(context.deadline)
@@ -256,7 +294,7 @@ class WorkerSessionProvider:
         except BaseException:
             self._closed = True
             if self._active is not None:
-                self._active.supervisor.stop()
+                self._active.stop()
             raise
         self._busy = True
 
@@ -266,7 +304,7 @@ class WorkerSessionProvider:
             return
         try:
             state = await turn.dispose()
-            if state != CleanupState.CLEAN:
+            if state != CleanupState.CLEAN or turn.supervisor.state != CleanupState.CLEAN:
                 self._blocked = True
                 raise SessionError()
         except BaseException:
@@ -296,12 +334,19 @@ class WorkerSessionProvider:
                     raise SessionError()
                 self._turns.add(request.context.correlation_id)
                 try:
-                    lease = self._factory(request)
+                    acquisition = self._factory(request)
+                    lease: WorkerLease | ManagedLease
+                    if isinstance(acquisition, WorkerLease):
+                        lease = acquisition
+                    else:
+                        async with asyncio.timeout_at(request.context.deadline):
+                            lease = await acquisition
                     self._active = _Turn(request, lease, self._context.deadline)
                 except BaseException:
                     # Factory owns partial acquisition failures. Never retry.
                     self._blocked = True
                     raise
+                self._check(request.context)
                 if lease.runner_digest in self._used:
                     raise SessionError()
                 self._used.add(lease.runner_digest)

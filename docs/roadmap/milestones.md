@@ -63,3 +63,7 @@ PR #78 candidate 49867006842 and integrated 49867361011 both required jobs PASS,
 ## M5.2a containment checkpoint (2026-12-16)
 
 ADR 0010 and PRs #80-85 integrated; exact PR #85 candidate and dev CI PASS. Synthetic session/accounting/ledger composition PASS. Operator rootless delegation and small transient unit limit readbacks PASS; [fixed containment smoke candidate](../verification/m5-worker-containment.md) requires separate exact host authorization. Actual isolation/resource enforcement, independent lifetime channel and watchdog fallback, durable reviewed recovery, native build/model parity and E2-E4 remain NOT RUN/BLOCKED; E5 and milestone acceptance/promotion BLOCKED. No new exception.
+
+## M5.2a independent containment owner (2026-12-17)
+
+PR #90 integrated. The original C1 incident is reconciled as FAIL with historical cleanup unverified and the no-retry control retained. [ADR 0011](../decisions/0011-independent-worker-owner.md) and the [consolidated C1–C7 campaign](../verification/m5-worker-containment.md) propose independent service ownership, asynchronous lease acquisition and a fixed synthetic worker using the existing admission and ledger boundaries. Host enforcement, manager fallback, terminal failure disposition and all required repetitions remain unqualified. Next gates are exact candidate and integrated CI, manual release authorization and separately approved bounded host verification. Native integration remains a distinct dependency-bearing change. E2–E4 NOT RUN, E5 and milestone exit BLOCKED.

@@ -26,11 +26,9 @@ if sys.stdin.buffer.read(1) != b'R':
 os.execve(sys.argv[1], sys.argv[1:], {})
 """
 _NAMESPACES = ("user", "pid", "net", "ipc", "uts", "cgroup")
-_FIXTURE = """
+_CHECKS = """
 import os, sys
 names = ("user", "pid", "net", "ipc", "uts", "cgroup")
-if len(sys.argv) != 8:
-    sys.exit(2)
 for name, expected in zip(names, sys.argv[1:7], strict=True):
     if os.readlink("/proc/self/ns/" + name) == expected:
         sys.exit(2)
@@ -52,13 +50,14 @@ fds = [name for name in os.listdir("/proc/self/fd")
        if os.path.exists("/proc/self/fd/" + name)]
 if set(fds) != {"0", "1", "2"}:
     sys.exit(2)
-os.write(1, b"fixture-ok\\n")
 """
+_FIXTURE = (
+    "import sys\nif len(sys.argv)!=8: sys.exit(2)\n" + _CHECKS + 'os.write(1, b"fixture-ok\\n")\n'
+)
 # Only the reviewed fixed fixture; never caller/model-supplied command or mount.
 
 
-def fixture_argv() -> tuple[str, ...]:
-    namespaces = tuple(os.readlink(f"/proc/self/ns/{name}") for name in (*_NAMESPACES, "time"))
+def sandbox_prefix() -> tuple[str, ...]:
     return (
         "/usr/bin/bwrap",
         "--unshare-user",
@@ -86,6 +85,13 @@ def fixture_argv() -> tuple[str, ...]:
         "/proc",
         "--remount-ro",
         "/proc",
+    )
+
+
+def fixture_argv() -> tuple[str, ...]:
+    namespaces = tuple(os.readlink(f"/proc/self/ns/{name}") for name in (*_NAMESPACES, "time"))
+    return (
+        *sandbox_prefix(),
         "--remount-ro",
         "/",
         "--chdir",
