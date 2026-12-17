@@ -22,7 +22,10 @@ from taklebox.providers.worker_service import (
     PONG,
     READY,
     REJECT,
+    RENEW_NS,
+    STALLING,
     STOP,
+    WATCHDOG_NS,
     Spec,
     boot_ns,
     send,
@@ -196,6 +199,7 @@ class ServiceOwner:
         self.channel: PrivateChannel | None = None
         self.state = CleanupState.ACTIVE
         self.cutoff = spec.work + MAX_CLEANUP_NS
+        self.stall_ns = 0
         self.requested = False
         self.acknowledged = False
         self.observed_cleanup = False
@@ -236,6 +240,20 @@ class ServiceOwner:
             except BaseException:
                 endpoint.close()
                 raise
+        if data.startswith(STALLING):
+            stamp = int.from_bytes(data[36:])
+            if (
+                self.spec.case != Case.LATE_STALL
+                or self.channel is None
+                or self.stall_ns
+                or len(data) != 44
+                or data[4:36] != bytes.fromhex(self.spec.owner)
+                or not self.spec.work <= stamp <= time.monotonic_ns()
+                or not 0 < self.spec.session - stamp <= WATCHDOG_NS + RENEW_NS
+            ):
+                raise OwnerError()
+            self.stall_ns = stamp
+            return False
         if len(data) == 20 and data.startswith(PING):
             if self.state == CleanupState.ACTIVE:
                 send(self.control, PONG + data[4:] + time.monotonic_ns().to_bytes(8))
@@ -251,7 +269,7 @@ class ServiceOwner:
         if deadline > self.cutoff or time.monotonic_ns() >= deadline:
             raise OwnerError()
         self.cutoff = deadline
-        self.acknowledged = self.requested and data[:4] == CLEAN
+        self.acknowledged = self.requested and not self.stall_ns and data[:4] == CLEAN
         return True
 
     async def _monitor(self) -> CleanupState:
@@ -323,6 +341,42 @@ class ServiceFactory:
         self.active: ServiceOwner | None = None
         self.blocked = False
         self.busy = False
+        self.launch: asyncio.Task[asyncio.subprocess.Process] | None = None
+
+    async def _spawn(self, spec: Spec, peer: socket.socket) -> asyncio.subprocess.Process:
+        # Keep stdin alive until the subprocess transport has taken ownership.
+        with peer:
+            if self.blocked:
+                raise OwnerError()
+            spec.check()
+            return await asyncio.create_subprocess_exec(
+                *unit_command(spec.owner, spec.profile, self.temp),
+                "taklebox.providers.worker_service",
+                *spec.args(),
+                env=manager_env(),
+                stdin=peer.fileno(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+
+    async def _observe_partial(self, spec: Spec, cutoff: int) -> None:
+        # The executor endpoint is already closed. No heartbeat or gate
+        # release is possible, even if systemd activation completes late.
+        assert self.launch is not None
+        try:
+            async with asyncio.timeout_at(cutoff / 1e9):
+                try:
+                    launcher = await asyncio.shield(self.launch)
+                    await launcher.wait()
+                except Exception:
+                    # Transport creation can fail after the manager received
+                    # the request. Still observe the unit and original store.
+                    pass
+                await collected(spec)
+        except Exception:
+            # A partial handoff is always blocked, even on clean collection.
+            pass
 
     def _spec(self, request: InferenceRequest) -> Spec:
         info = self.temp.stat()
@@ -369,6 +423,8 @@ class ServiceFactory:
                 self.active.stop()
             raise OwnerError()
         self.busy = True
+        self.launch = None
+        self.active = None
         try:
             spec = self._spec(request)
             async with asyncio.timeout_at(request.context.deadline):
@@ -380,21 +436,33 @@ class ServiceFactory:
                 local, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 try:
                     local.setblocking(False)
-                    with peer:
-                        launcher = await asyncio.create_subprocess_exec(
-                            *unit_command(spec.owner, spec.profile, self.temp),
-                            "taklebox.providers.worker_service",
-                            *spec.args(),
-                            env=manager_env(),
-                            stdin=peer.fileno(),
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            close_fds=True,
-                        )
+                    self.launch = asyncio.create_task(self._spawn(spec, peer))
+                    launcher = await asyncio.shield(self.launch)
                     owner = ServiceOwner(spec, local, launcher)
                     self.active = owner
                 except BaseException:
+                    self.blocked = True
                     local.close()
+                    if self.launch is None:
+                        peer.close()
+                    else:
+                        # Keep the late handle tracked even after the fixed
+                        # observation budget. Never signal the unit from here.
+                        self.launch.add_done_callback(
+                            lambda task: None if task.cancelled() else task.exception()
+                        )
+                        now = time.monotonic_ns()
+                        cutoff = min(
+                            spec.work + MAX_CLEANUP_NS,
+                            now + MAX_CLEANUP_NS,
+                            now + spec.boot - boot_ns(),
+                        )
+                        observation = asyncio.create_task(self._observe_partial(spec, cutoff))
+                        while not observation.done():
+                            try:
+                                await asyncio.shield(observation)
+                            except asyncio.CancelledError:
+                                continue
                     raise
                 await owner.ready.wait()
                 if owner.state != CleanupState.ACTIVE or owner.channel is None or self.blocked:

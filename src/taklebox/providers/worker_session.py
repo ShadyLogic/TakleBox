@@ -241,6 +241,8 @@ class WorkerSessionProvider:
         self._factory = factory
         self._parse = parse
         self._active: _Turn | None = None
+        self._acquiring: asyncio.Future[ManagedLease] | None = None
+        self._settled: asyncio.Future[None] | None = None
         self._used: set[str] = set()
         self._turns: set[str] = set()
         self._entered = False
@@ -286,13 +288,20 @@ class WorkerSessionProvider:
         if asyncio.get_running_loop().time() >= context.deadline:
             raise TimeoutError
 
+    def _close_gate(self) -> None:
+        if not self._closed and self._acquiring is not None:
+            pending = self._acquiring
+            if not isinstance(pending, asyncio.Task) or not pending.cancelling():
+                pending.cancel()
+        self._closed = True
+
     def _begin(self, context: OperationContext) -> None:
         try:
             if self._busy:
                 raise SessionError()
             self._check(context)
         except BaseException:
-            self._closed = True
+            self._close_gate()
             if self._active is not None:
                 self._active.stop()
             raise
@@ -315,8 +324,20 @@ class WorkerSessionProvider:
             self._active = None
 
     async def close(self) -> None:
-        self._closed = True
+        self._close_gate()
+        # The accounting task owns the handoff, including any lease that
+        # won a cancellation race. Join it through disposal before returning.
+        settled = self._settled
+        cancelled = False
+        if settled is not None:
+            while not settled.done():
+                try:
+                    await asyncio.shield(settled)
+                except asyncio.CancelledError:
+                    cancelled = True
         await self._dispose()
+        if cancelled:
+            raise asyncio.CancelledError
         if self._blocked:
             raise SessionError()
 
@@ -324,6 +345,33 @@ class WorkerSessionProvider:
         self._check(context)
         # No preflight-free or cached assertion of current native context.
         return ProviderCapabilities(True)
+
+    def _finish_handoff(self) -> None:
+        if self._settled is not None:
+            self._settled.set_result(None)
+            self._settled = None
+
+    async def _handoff(
+        self, request: InferenceRequest, acquisition: Awaitable[ManagedLease]
+    ) -> ManagedLease:
+        self._settled = asyncio.get_running_loop().create_future()
+        pending = asyncio.ensure_future(acquisition)
+        self._acquiring = pending
+        try:
+            async with asyncio.timeout_at(request.context.deadline):
+                try:
+                    return await pending
+                except asyncio.CancelledError:
+                    # Cancellation can win the wakeup after a successful factory.
+                    # Adopt that lease for disposal, never for accounting.
+                    if pending.done() and not pending.cancelled() and pending.exception() is None:
+                        self._active = _Turn(request, pending.result(), self._context.deadline)
+                    caller = asyncio.current_task()
+                    if self._closed and caller and not caller.cancelling():
+                        raise SessionError() from None
+                    raise
+        finally:
+            self._acquiring = None
 
     async def account_input(self, request: InferenceRequest) -> ProviderInputAccounting:
         self._begin(request.context)
@@ -339,8 +387,7 @@ class WorkerSessionProvider:
                     if isinstance(acquisition, WorkerLease):
                         lease = acquisition
                     else:
-                        async with asyncio.timeout_at(request.context.deadline):
-                            lease = await acquisition
+                        lease = await self._handoff(request, acquisition)
                     self._active = _Turn(request, lease, self._context.deadline)
                 except BaseException:
                     # Factory owns partial acquisition failures. Never retry.
@@ -350,6 +397,7 @@ class WorkerSessionProvider:
                 if lease.runner_digest in self._used:
                     raise SessionError()
                 self._used.add(lease.runner_digest)
+                self._finish_handoff()
             turn = self._active
             if turn is None:
                 raise SessionError()
@@ -368,6 +416,7 @@ class WorkerSessionProvider:
             raise
         finally:
             self._busy = False
+            self._finish_handoff()
 
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         self._begin(request.context)

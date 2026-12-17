@@ -24,6 +24,7 @@ from taklebox.providers.worker_wire import canonical_body, decode_frame, frame_b
 class Case(StrEnum):
     TURN = "turn"
     CLOCK = "clock"
+    ISOLATION = "isolation"
     CPU = "cpu"
     TASKS = "tasks"
     MEMORY = "memory"
@@ -31,6 +32,7 @@ class Case(StrEnum):
     TREE = "tree"
     LEADER = "leader"
     STALL = "owner-stall"
+    LATE_STALL = "owner-late-stall"
     DEATH = "owner-death"
 
 
@@ -45,7 +47,20 @@ def _check(condition: bool) -> None:
         raise RuntimeError("fixture refused")
 
 
-def _isolation() -> None:
+def _isolation(port: int, canary: int) -> None:
+    if port:
+        _check(1024 <= port <= 65535 and canary > 2)
+        try:
+            os.fstat(canary)
+        except OSError as exc:
+            _check(exc.errno == errno.EBADF)
+        else:
+            raise RuntimeError
+        with open("/proc/self/uid_map", encoding="ascii") as mapping:
+            inside, outside, count = map(int, mapping.read().split())
+            _check(inside == os.geteuid() and outside != 0 and count == 1)
+        _check({int(x) for x in os.listdir("/proc") if x.isdecimal()} <= {1, 2})
+
     # No config path, host socket or writable input may be reachable.
     _check(os.getpid() in (1, 2))
     _check(not os.environ.keys() - {"LC_CTYPE"})
@@ -65,7 +80,9 @@ def _isolation() -> None:
     # No packets leave the namespace. No external address is contacted.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.1)
-        _check(probe.connect_ex(("127.0.0.1", 1)) in {errno.ECONNREFUSED, errno.ENETUNREACH})
+        _check(
+            probe.connect_ex(("127.0.0.1", port or 1)) in {errno.ECONNREFUSED, errno.ENETUNREACH}
+        )
     try:
         os.unshare(os.CLONE_NEWUSER)
     except OSError as error:
@@ -127,15 +144,28 @@ def _read(n: int) -> bytes:
     return bytes(data)
 
 
+def _samples(channel: socket.socket) -> None:
+    for _ in range(3):
+        challenge = _read(16)
+        _check(len(challenge) == 16)
+        channel.sendall(
+            challenge
+            + time.monotonic_ns().to_bytes(8)
+            + time.clock_gettime_ns(time.CLOCK_BOOTTIME).to_bytes(8)
+            + os.stat("/proc/self/ns/time").st_ino.to_bytes(8)
+        )
+
+
 def run() -> None:
-    owner, variant, deadline, expected, limit, cpus = sys.argv[-6:]
+    owner, variant, deadline, expected, limit, cpus, port, canary = sys.argv[-8:]
     case = Case(variant)
-    _isolation()
+    _check((case == Case.ISOLATION) == bool(int(port) and int(canary)))
+    _isolation(int(port), int(canary))
     _check(sorted(os.sched_getaffinity(0)) == [int(v) for v in cpus.split(",")])
     tasks = int(limit)
     _check(tasks in (8, 64))
     _pressure(case, tasks)
-    if case in (Case.TREE, Case.LEADER):
+    if case in (Case.TREE, Case.LATE_STALL, Case.LEADER):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         r, w = os.pipe()
         if os.fork() == 0:
@@ -157,7 +187,7 @@ def run() -> None:
         # with its descendant. PID namespace teardown must account for it.
         _check(_read(1) == b"L")
         return
-    if case in (Case.TREE, Case.TERM):
+    if case in (Case.TREE, Case.LATE_STALL, Case.TERM):
         while True:
             signal.pause()
     if case == Case.MEMORY:
@@ -169,6 +199,8 @@ def run() -> None:
         raise RuntimeError
     worker = None
     with socket.socket(fileno=os.dup(0)) as channel:
+        if case == Case.CLOCK:
+            _samples(channel)
         while header := _read(4):
             body = _read(frame_body_size(header))
             if not body:
@@ -188,6 +220,8 @@ def run() -> None:
                     lambda tokens, reserve, abort: () if abort() else (42,),
                 )
             channel.sendall(worker.handle(header + body))
+            if case == Case.CLOCK:
+                _samples(channel)
     if case == Case.CLOCK:
         os.write(1, time.monotonic_ns().to_bytes(8))
 

@@ -35,6 +35,9 @@ READY = VERSION + b"R"
 STOP = VERSION + b"S"
 CLEAN = VERSION + b"C"
 REJECT = VERSION + b"X"
+STALLING = VERSION + b"F"
+WATCHDOG_NS = 2_000_000_000
+RENEW_NS = 250_000_000
 
 
 def boot_ns() -> int:
@@ -69,7 +72,7 @@ class Spec:
             and MAX_CLEANUP_NS < self.boot - boot_ns() <= maximum
             and type(self.case) is Case
             and type(self.profile) is Profile
-            and (self.case != Case.STALL or self.profile != Profile.SMOKE)
+            and (self.case not in (Case.STALL, Case.LATE_STALL) or self.profile != Profile.SMOKE)
         ):
             raise OwnerError()
 
@@ -128,6 +131,22 @@ def notify(address: str) -> None:
             raise OwnerError()
 
 
+def refresh(spec: Spec, last: int, disposal: int = 0) -> int:
+    # Leave a full watchdog interval and one scheduling margin before the
+    # earliest absolute bound. This limits when we *send*, not when the
+    # manager processes notifications or establishes recursive emptiness.
+    now = time.monotonic_ns()
+    end = min(spec.session, spec.work + MAX_CLEANUP_NS, disposal or spec.session)
+    if (
+        spec.profile != Profile.SMOKE
+        and now - last >= RENEW_NS
+        and min(end - now, spec.boot - boot_ns()) > WATCHDOG_NS + RENEW_NS
+    ):
+        notify(os.environ.get("NOTIFY_SOCKET", ""))
+        return now
+    return last
+
+
 def supervise(spec: Spec, ctrl: socket.socket, lease: IncidentLease, driver: ProcessWorker) -> None:
     accepting = True
 
@@ -143,10 +162,6 @@ def supervise(spec: Spec, ctrl: socket.socket, lease: IncidentLease, driver: Pro
     fault = False
     last_notify = 0
     while True:
-        now = time.monotonic_ns()
-        if spec.profile != Profile.SMOKE and now - last_notify >= 250_000_000:
-            notify(os.environ.get("NOTIFY_SOCKET", ""))
-            last_notify = now
         state = watch.poll()
         if state == CleanupState.BLOCKED:
             raise OwnerError()
@@ -167,7 +182,25 @@ def supervise(spec: Spec, ctrl: socket.socket, lease: IncidentLease, driver: Pro
             if fault:
                 raise OwnerError()
             return
+        if not fault:
+            try:
+                last_notify = refresh(spec, last_notify, watch.supervisor.cleanup_deadline_ns)
+            except Exception:
+                fault = True
+                watch.lost_executor()
+                continue
+        now = time.monotonic_ns()
         if not accepting:
+            if (
+                spec.case == Case.LATE_STALL
+                and state == CleanupState.TERMINATE
+                and 0 < spec.session - now <= WATCHDOG_NS + RENEW_NS
+            ):
+                # Once the work deadline triggered disposal, stall with a
+                # stopped leader and live descendant before recursive kill.
+                send(ctrl, STALLING + bytes.fromhex(spec.owner) + now.to_bytes(8))
+                time.sleep(10)
+                raise OwnerError()
             time.sleep(POLL_SECONDS)
             continue
         try:
@@ -223,8 +256,7 @@ def serve(spec: Spec, ctrl: socket.socket) -> None:
     ctrl.setblocking(False)
     require_owner_runtime()
     spec.check()
-    if spec.profile != Profile.SMOKE:
-        notify(os.environ.get("NOTIFY_SOCKET", ""))
+    refresh(spec, 0)
     scope = ExclusiveScope(spec.owner, spec.profile)
     try:
         spec.check()

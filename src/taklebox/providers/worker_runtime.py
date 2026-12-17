@@ -1,6 +1,7 @@
 """Owned, gated, model-free workload. Never accept argv, mounts or code from the wire."""
 
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -16,7 +17,13 @@ from taklebox.providers.worker_supervision import CleanupEvidence
 # A single byte read cannot steal any subsequent frame. Only the owner can
 # write until after it has checked the ready record and transferred the peer.
 _GATE = """
-import os,sys
+import errno,os,sys
+fd=int(sys.argv[-1])
+if fd:
+    try: os.fstat(fd)
+    except OSError as err:
+        if err.errno!=errno.EBADF: sys.exit(2)
+    else: sys.exit(2)
 if os.read(0,1)!=b'R': sys.exit(2)
 os.execve(sys.argv[1],sys.argv[1:],{})
 """
@@ -39,7 +46,13 @@ _MODULES = (
 
 
 def workload(
-    owner: str, case: Case, deadline: int, binding: str, profile: Profile
+    owner: str,
+    case: Case,
+    deadline: int,
+    binding: str,
+    profile: Profile,
+    port: int = 0,
+    canary: int = 0,
 ) -> tuple[str, ...]:
     root = Path(__file__).resolve().parents[1]
     mounts: list[str] = []
@@ -79,7 +92,29 @@ def workload(
         binding,
         str(profile.worker.tasks),
         ",".join(map(str, cpus)),
+        str(port),
+        str(canary),
     )
+
+
+def _listener() -> socket.socket:
+    # Dedicated synthetic host loopback listener. Prove reachability before
+    # probing from the new network namespace. Never accept application data.
+    listener = socket.socket()
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(0.1)
+        with socket.socket() as client:
+            client.settimeout(0.1)
+            client.connect(listener.getsockname())
+            with listener.accept()[0] as check:
+                if check.getpeername() != client.getsockname():
+                    raise ContainmentError()
+        return listener
+    except BaseException:
+        listener.close()
+        raise
 
 
 class ProcessWorker:
@@ -100,11 +135,19 @@ class ProcessWorker:
         self.verified = False
         self.ready = False
         self.released = 0
+        self.listener: socket.socket | None = None
         self.stream, peer = socket.socketpair()
         try:
             with peer:
+                port = canary = 0
+                if case == Case.ISOLATION:
+                    self.listener = _listener()
+                    port = self.listener.getsockname()[1]
+                    canary = self.listener.fileno()
+                    # A real inheritable descriptor must be closed at spawn.
+                    self.listener.set_inheritable(True)
                 self.process = subprocess.Popen(
-                    workload(owner, case, deadline, binding, scope.profile),
+                    workload(owner, case, deadline, binding, scope.profile, port, canary),
                     stdin=peer.fileno(),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -128,6 +171,8 @@ class ProcessWorker:
                 )
                 raise
         except BaseException:
+            if self.listener is not None:
+                self.listener.close()
             self.stream.close()
             raise
 
@@ -148,6 +193,10 @@ class ProcessWorker:
         self.sample = int.from_bytes(data)
         if len(data) != 8 or not self.released <= self.sample <= time.monotonic_ns():
             raise ContainmentError()
+        if self.listener is not None:
+            if select.select([self.listener], [], [], 0)[0]:
+                raise ContainmentError()
+            self.listener.close()
         now = self.scope.counters()
         if self.case == Case.CPU:
             full = self.scope.profile == Profile.FULL
@@ -168,7 +217,7 @@ class ProcessWorker:
             raise ContainmentError()
         if self.case == Case.LEADER and (now.tasks < 3 or self.stream.send(b"L") != 1):
             raise ContainmentError()
-        if self.case == Case.TREE:
+        if self.case in (Case.TREE, Case.LATE_STALL):
             if now.tasks < 3:
                 raise ContainmentError()
             # A stopped, pinned leader keeps the TERM stage from racing
@@ -223,7 +272,7 @@ class ProcessWorker:
             )
         elif self.case == Case.TERM:
             self.verified = self.ready and self.term and rc != 0
-        elif self.case == Case.TREE:
+        elif self.case in (Case.TREE, Case.LATE_STALL):
             self.verified = self.ready and self.term and self.killed and rc == -signal.SIGKILL
         if not self.verified:
             # Unexpected exit / incomplete startup is not an authorized
@@ -246,5 +295,7 @@ class ProcessWorker:
         return CleanupEvidence(self.owner, True, True, True, True, True)
 
     def close(self) -> None:
+        if self.listener is not None:
+            self.listener.close()
         self.stream.close()
         self.pipe.close()

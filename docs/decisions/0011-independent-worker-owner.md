@@ -13,6 +13,7 @@ Use an unnamed Unix sequenced-packet pair forwarded through standard input of th
 | TB1? | Owner to executor, challenge |
 | TB1! | Executor to owner, challenge and time |
 | TB1R | Owner to executor, 32-byte incarnation, bracketed sandbox time and exactly one SCM_RIGHTS Unix stream endpoint |
+| TB1F | Owner to executor, incarnation and monotonic timestamp immediately before the terminal disposal stall. Allowed once only for that case after READY. Permanently disqualifies the result. |
 | TB1S | Executor to owner, original stop time |
 | TB1C or TB1X | Owner to executor, incarnation, cleanup deadline and seven counters. C acknowledges requested disposal. X cannot release a result. |
 
@@ -20,8 +21,22 @@ The owner creates a distinct worker stream. It retains an abort duplicate, verif
 
 The parent requires a matching timely receipt, control EOF, zero launcher exit, verified unit and cgroup disappearance, and an empty original directory before returning CLEAN. It still checks caller cancellation, result ticket and the original deadline before parsing. Failed acquisition, lost receipt or ambiguous cleanup poisons reuse. The owner may have independently established physical cleanup despite a rejected result.
 
+## Acquisition and close
+
+The factory retains a shielded subprocess creation task with its own stdin lifetime. On a failed handoff the executor closes the lifetime endpoint immediately. A late launcher therefore cannot obtain its first release heartbeat. The factory observes the handle, launcher exit and scope collection within the earliest of the original work deadline plus reserve, cancellation plus five seconds and remaining boot allowance. Even a successful observation leaves acquisition blocked. A late handle stays tracked while the loop lives. Loss of the loop, an unreturned handle or incomplete observation cannot establish cleanup. The executor never signals the worker.
+
+Concurrent close invalidates the session synchronously and cancels pending acquisition once. All close callers join the accounting task through handoff or failed-handoff disposal. A completed lease that raced cancellation is adopted for disposal only. Cancellation of a waiter cannot cancel the join. The asynchronous factory remains trusted to perform bounded partial cleanup. No retry or fresh time allowance follows cancellation.
+
 ## Limits and trust
 
 C1 retains its original fixed properties. Longer experiments require a two-second manager watchdog with main-only notification and kill on watchdog failure. The worker receives an empty environment. BOOTTIME is capped from run creation across acquisitions. A delayed or suspended owner cannot claim timely cleanup on return from an expired session. The first implementation uses a fixed synthetic workload only. No arbitrary commands, native binding, service registration, new dependencies, recovery path or ledger changes.
 
 This assumes a trusted same-user manager, operator, immutable reviewed installation and private reliable storage. Manager descriptor forwarding, runtime property formats, actual scheduling, kernel enforcement, service fallback and observed timing require [host qualification](../verification/m5-worker-containment.md). An unresponsive kernel or hostile host remains outside the guarantee.
+
+### Manager fallback and original bounds
+
+The manager's startup and watchdog timers are relative to service activity. Before trusted Python runs, only the manager can act. The owner checks the absolute spec before its first notification and again around scope and worker creation. Blocking startup does not get a background heartbeat. The gated worker requires a fresh executor response after owner watchdog initialization.
+
+During work and disposal the owner polls before considering a watchdog send. On the long and full profiles, send only with more than 2.25 seconds left on every applicable bound, allowing the two-second manager interval and 250 ms margin. Include BOOTTIME, the original session, work plus reserve and any earlier cleanup deadline. An earlier cancellation can shorten that horizon. Suppressing later sends cannot recall a queued datagram. A healthy slow cleanup can lose the manager race and must then fail closed.
+
+The implementation bounds acceptance and decisions to renew. It cannot bound scheduling between a check and send, manager processing, kernel teardown or collection. Neither RuntimeMaxSec nor notification success establishes physical cleanup by the original session ceiling. Require independently timed host observations of each case and manager evidence for attribution. An observed stall failure remains unresolved even if the manager collects the unit promptly.

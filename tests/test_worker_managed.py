@@ -423,3 +423,257 @@ def test_real_driver_requires_all_evidence(fault: str) -> None:
         if fault != "none":
             scope.remove.assert_not_called()
         worker.close()
+
+
+@pytest.mark.parametrize("fault", ["late", "failed", "overdue"])
+def test_cancel_during_subprocess_creation(tmp_path: Path, fault: str) -> None:
+    async def run() -> None:
+        directory = tmp_path / "inc"
+        directory.mkdir(mode=0o700)
+        tmp_path.chmod(0o700)
+        req = request()
+        factory = ServiceFactory(
+            replace(req.context, deadline=req.context.deadline + 5), directory, tmp_path
+        )
+        started, resume, disconnected = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        launcher = Mock(wait=AsyncMock(return_value=1))
+        collection = AsyncMock()
+
+        async def launch(*argv: str, stdin: int, **kwargs: object) -> asyncio.subprocess.Process:
+            started.set()
+            with socket.socket(fileno=os.dup(stdin)) as peer:
+                peer.setblocking(False)
+                assert await asyncio.get_running_loop().sock_recv(peer, 32) == b""
+                disconnected.set()
+                await resume.wait()
+                assert os.fstat(stdin) == os.fstat(peer.fileno())
+            if fault == "failed":
+                raise OSError
+            return cast(asyncio.subprocess.Process, launcher)
+
+        with (
+            patch("taklebox.providers.worker_service._check_storage"),
+            patch("taklebox.providers.worker_managed.clear", return_value=True),
+            patch("taklebox.providers.worker_managed.collected", collection),
+            patch("asyncio.create_subprocess_exec", launch),
+        ):
+            async with asyncio.timeout(2):
+                task = asyncio.create_task(factory(req))
+                await started.wait()
+                with patch(
+                    "taklebox.providers.worker_managed.MAX_CLEANUP_NS",
+                    50_000_000 if fault == "overdue" else 5_000_000_000,
+                ):
+                    task.cancel()
+                    await disconnected.wait()
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    assert not task.done() and factory.busy and factory.blocked
+                    if fault != "overdue":
+                        resume.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                assert factory.launch and factory.blocked and not factory.active
+                if fault == "overdue":
+                    assert not factory.launch.done()
+                    resume.set()
+                    assert await factory.launch is launcher
+                if fault == "late":
+                    launcher.wait.assert_awaited_once()
+                if fault == "overdue":
+                    collection.assert_not_awaited()
+                else:
+                    collection.assert_awaited_once()
+                with pytest.raises(OwnerError):
+                    await factory(req)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("race", ["cancel", "success", "failure", "caller", "disposal"])
+def test_close_joins_partial_handoff(race: str) -> None:
+    async def run() -> None:
+        req = request()
+        entered, interrupted, resume = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        stopping, release = asyncio.Event(), asyncio.Event()
+        owner = Mock(state=CleanupState.ACTIVE, stop=Mock(side_effect=stopping.set))
+        channel = Mock(exchange=AsyncMock())
+
+        async def completion() -> CleanupState:
+            await release.wait()
+            owner.state = CleanupState.BLOCKED if race == "disposal" else CleanupState.CLEAN
+            return cast(CleanupState, owner.state)
+
+        owner.completion = completion
+
+        async def factory(r: InferenceRequest) -> ManagedLease:
+            entered.set()
+            try:
+                await asyncio.Future[None]()
+                raise AssertionError
+            except asyncio.CancelledError:
+                interrupted.set()
+                await resume.wait()
+                if race == "failure":
+                    raise OwnerError() from None
+                if race in ("caller", "cancel"):
+                    raise
+                return ManagedLease(OWNER, 4096, channel, owner)
+
+        provider = WorkerSessionProvider(req.context, factory, Mock())
+        async with asyncio.timeout(2):
+            await provider.__aenter__()
+            account = asyncio.create_task(provider.account_input(req))
+            await entered.wait()
+            if race == "caller":
+                account.cancel()
+                await interrupted.wait()
+            close = asyncio.create_task(provider.close())
+            exit_task = asyncio.create_task(provider.__aexit__(None, None, None))
+            await interrupted.wait()
+            await asyncio.sleep(0)
+            assert not close.done() and not exit_task.done()
+            close.cancel()
+            await asyncio.sleep(0)
+            assert not close.done()
+            resume.set()
+            if race in ("success", "disposal"):
+                await stopping.wait()
+                assert not close.done() and not exit_task.done()
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await close
+            if race == "success":
+                await exit_task
+                assert not provider.blocked
+            else:
+                with pytest.raises(SessionError):
+                    await exit_task
+                assert provider.blocked
+            with pytest.raises(
+                {"failure": OwnerError, "caller": asyncio.CancelledError}.get(race, SessionError)
+            ):
+                await account
+            channel.exchange.assert_not_awaited()
+            assert owner.stop.call_count == int(race in ("success", "disposal"))
+
+    asyncio.run(run())
+
+
+def test_cancel_at_completed_factory_handoff() -> None:
+    async def run() -> None:
+        req = request()
+        pending = asyncio.get_running_loop().create_future()
+        owner = Mock(
+            state=CleanupState.CLEAN, completion=AsyncMock(return_value=CleanupState.CLEAN)
+        )
+        provider = WorkerSessionProvider(req.context, lambda r: pending, Mock())
+        await provider.__aenter__()
+        task = asyncio.create_task(provider.account_input(req))
+        await asyncio.sleep(0)
+        pending.set_result(ManagedLease(OWNER, 4096, Mock(), owner))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        owner.stop.assert_called_once()
+        owner.completion.assert_awaited_once()
+        assert provider.blocked
+        with pytest.raises(SessionError):
+            await provider.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("limit", ["work", "session", "boot", "cleanup"])
+def test_watchdog_send_cutoff_is_absolute(tmp_path: Path, limit: str) -> None:
+    from taklebox.providers.worker_service import RENEW_NS, WATCHDOG_NS, refresh
+
+    spec = replace(spec_for(tmp_path, request()), profile=Profile.LONG)
+    end = spec.session - 1_000_000_000
+    disposal = end if limit == "cleanup" else 0
+    if limit == "boot":
+        spec = replace(spec, boot=end)
+    elif limit == "work":
+        spec = replace(spec, work=end - 5_000_000_000)
+    elif limit == "session":
+        end = spec.session
+
+    with (
+        patch("taklebox.providers.worker_service.notify") as notify,
+        patch("taklebox.providers.worker_service.time.monotonic_ns") as now,
+        patch("taklebox.providers.worker_service.boot_ns") as boot,
+    ):
+        edge = end - WATCHDOG_NS - RENEW_NS
+        now.return_value = boot.return_value = edge - 1
+        assert refresh(spec, 0, disposal) == edge - 1
+        assert refresh(spec, edge - 1, disposal) == edge - 1
+        assert refresh(replace(spec, profile=Profile.SMOKE), 0) == 0
+        for point in (edge, end - 1, end, end + WATCHDOG_NS):
+            now.return_value = boot.return_value = point
+            assert refresh(spec, 0, disposal) == 0
+        notify.assert_called_once()
+
+
+def test_terminal_stall_during_disposal_before_ceiling(tmp_path: Path) -> None:
+    from taklebox.providers.worker_service import STALLING
+
+    spec = replace(spec_for(tmp_path, request()), profile=Profile.LONG, case=Case.LATE_STALL)
+    watch = Mock()
+    watch.poll.return_value = CleanupState.TERMINATE
+    watch.supervisor.cleanup_deadline_ns = spec.session
+
+    def stopped(*args: object, **kwargs: object) -> Mock:
+        revoke = args[4]
+        assert callable(revoke)
+        revoke()
+        return watch
+
+    instant = spec.session - 2_200_000_000
+    with (
+        pair() as (a, b),
+        patch("taklebox.providers.worker_service.OwnerWatchdog", side_effect=stopped),
+        patch("taklebox.providers.worker_service.notify") as notify,
+        patch("taklebox.providers.worker_service.time.monotonic_ns", return_value=instant),
+        patch("taklebox.providers.worker_service.time.sleep") as stall,
+    ):
+        with pytest.raises(OwnerError):
+            supervise(spec, a, Mock(), Mock())
+        notify.assert_not_called()
+        stall.assert_called_once_with(10)
+        assert b.recv(64) == STALLING + bytes.fromhex(spec.owner) + instant.to_bytes(8)
+
+
+@pytest.mark.parametrize("bad", ["early", "future", "binding", "duplicate", "none"])
+def test_near_ceiling_stall_never_releases_result(tmp_path: Path, bad: str) -> None:
+    from taklebox.providers.worker_service import CLEAN, METRICS, STALLING
+
+    async def run() -> None:
+        now = time.monotonic_ns()
+        spec = replace(
+            spec_for(tmp_path, request()),
+            profile=Profile.LONG,
+            case=Case.LATE_STALL,
+            work=now - 3_000_000_000,
+            session=now + 2_000_000_000,
+        )
+        with pair() as (a, b):
+            owner = ServiceOwner(spec, a, Mock(wait=AsyncMock(return_value=0)))
+            owner.channel = Mock()
+            stamp = {"early": now - 500_000_000, "future": now + 10**9}.get(bad, now)
+            binding = bytes(32) if bad == "binding" else bytes.fromhex(spec.owner)
+            data = STALLING + binding + stamp.to_bytes(8)
+            if bad in ("duplicate", "none"):
+                assert not owner._receive(data, None)
+                assert owner.stall_ns == stamp
+            if bad != "none":
+                with pytest.raises(OwnerError):
+                    owner._receive(data, None)
+            else:
+                owner.stop()
+                receipt = CLEAN + binding + spec.session.to_bytes(8) + METRICS.pack(*([0] * 7))
+                assert owner._receive(receipt, None)
+                assert not owner.acknowledged
+            b.close()
+            assert await owner.completion() == CleanupState.BLOCKED
+
+    asyncio.run(run())
