@@ -210,9 +210,8 @@ class ExclusiveScope:
             ):
                 raise ContainmentError()
             check = ScopeCheck.CONTROLLERS
-            if (
-                not _CONTROLLERS <= set(_read(self._root, "cgroup.controllers").split())
-                or _read(self._root, "cgroup.subtree_control")
+            if not _CONTROLLERS <= set(_read(self._root, "cgroup.controllers").split()) or _read(
+                self._root, "cgroup.subtree_control"
             ):
                 raise ContainmentError()
             check = ScopeCheck.INITIAL_MEMBERSHIP
