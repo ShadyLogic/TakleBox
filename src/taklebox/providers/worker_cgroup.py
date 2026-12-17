@@ -215,9 +215,8 @@ class ExclusiveScope:
         self._verify_owner()
         if self._worker >= 0 or _dirs(self._root) != {"owner"}:
             raise ContainmentError()
-        if (
-            _read(self._root, "cgroup.procs")
-            or _read(self._owner, "cgroup.procs") != str(self._pid)
+        if _read(self._root, "cgroup.procs") or _read(self._owner, "cgroup.procs") != str(
+            self._pid
         ):
             raise ContainmentError()
         _write(self._root, "cgroup.subtree_control", "+cpu +memory +pids")
@@ -257,10 +256,9 @@ class ExclusiveScope:
         if self._attached or not self.empty():
             raise ContainmentError()
         pid = child.live_pid()
-        if (
-            membership(_proc(f"/proc/{pid}/cgroup")) != self._path
-            or set(_read(self._owner, "cgroup.procs").split()) != {str(self._pid), str(pid)}
-        ):
+        if membership(_proc(f"/proc/{pid}/cgroup")) != self._path or set(
+            _read(self._owner, "cgroup.procs").split()
+        ) != {str(self._pid), str(pid)}:
             raise ContainmentError()
         _check_fields(self._worker, self._worker_fields())
         _write(self._worker, "cgroup.procs", str(pid))
