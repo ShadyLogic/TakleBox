@@ -1,5 +1,6 @@
 """Offline containment policy, incident and read-only identity regressions."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -14,6 +15,9 @@ from taklebox.providers.worker_cgroup import (
     ContainmentError,
     ExclusiveScope,
     ScopeCheck,
+    _manager_delegation,
+    _validate_manager_reply,
+    _verify_delegation,
     membership,
     mount_id,
 )
@@ -376,7 +380,11 @@ def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
         patch("taklebox.providers.worker_cgroup.mount_id", return_value=42),
         patch("taklebox.providers.worker_cgroup._proc", side_effect=proc),
         patch("taklebox.providers.worker_cgroup._mount_match"),
-        patch("taklebox.providers.worker_cgroup.os.getxattr", return_value=b"1"),
+        patch(
+            "taklebox.providers.worker_cgroup.os.getxattr",
+            side_effect=OSError(errno.ENODATA, "missing"),
+        ),
+        patch("taklebox.providers.worker_cgroup._manager_delegation") as manager,
         patch("taklebox.providers.worker_cgroup._write", side_effect=write),
         patch("taklebox.providers.worker_cgroup.os.mkdir", side_effect=make_leaf),
     ):
@@ -392,6 +400,7 @@ def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
         assert not writes
         scope = ExclusiveScope(OWNER)
         try:
+            manager.assert_called_once_with(root.name, current[:-6], pid)
             scope.create()
             assert scope.empty()
             put(owner, {"cgroup.procs": f"{pid}\n{child_pid}"})
@@ -499,3 +508,111 @@ def test_preflight_does_not_echo_exception_text(
         assert main() == 1
     expected = "BLOCKED: stage=storage scope=unspecified; stop and reconcile\n"
     assert capsys.readouterr().out == expected
+
+
+UNIT = f"taklebox-proof-{OWNER}.service"
+GROUP = f"/user.slice/{UNIT}"
+PID = 12345
+
+
+def manager_reply() -> bytes:
+    return (
+        f"Id={UNIT}\nControlGroup={GROUP}\nMainPID={PID}\n"
+        "Transient=yes\nDelegate=yes\nDelegateControllers=cpu memory pids\n"
+        "DelegateSubgroup=owner\nType=exec\nRestart=no\nKillMode=control-group\n"
+        "NoNewPrivileges=yes\nNotifyAccess=none\nRuntimeMaxUSec=10s\nTimeoutStopUSec=2s\n"
+    ).encode("ascii")
+
+
+def test_manager_reply_requires_exact_properties() -> None:
+    _validate_manager_reply(manager_reply(), UNIT, GROUP, PID)
+    _validate_manager_reply(
+        manager_reply().replace(b"cpu memory pids", b"pids cpu memory"), UNIT, GROUP, PID
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (b"Delegate=yes", b"Delegate=no"),
+        (b"DelegateControllers=cpu memory pids", b"DelegateControllers=cpu pids"),
+        (b"cpu memory pids", b"cpu memory pids io"),
+        (b"cpu memory pids", b"cpu memory pids cpu"),
+        (b"DelegateSubgroup=owner", b"DelegateSubgroup=other"),
+        (b"MainPID=12345", b"MainPID=12346"),
+        (b"Transient=yes", b"Transient=no"),
+        (b"Restart=no", b"Restart=always"),
+        (b"KillMode=control-group", b"KillMode=process"),
+        (b"NoNewPrivileges=yes", b"NoNewPrivileges=no"),
+        (b"RuntimeMaxUSec=10s", b"RuntimeMaxUSec=infinity"),
+        (b"TimeoutStopUSec=2s", b"TimeoutStopUSec=20s"),
+        (b"NotifyAccess=none", b"NotifyAccess=all"),
+        (b"Type=exec", b"Type=simple"),
+        (b"Delegate=yes\n", b""),
+        (b"Delegate=yes", b"Delegate=yes\nDelegate=yes"),
+        (b"Delegate=yes", b"Delegate=yes\nUnexpected=field"),
+        (UNIT.encode("ascii"), b"unrelated.service"),
+    ],
+)
+def test_manager_reply_refuses_mismatch(old: bytes, new: bytes) -> None:
+    with pytest.raises(ContainmentError):
+        _validate_manager_reply(manager_reply().replace(old, new), UNIT, GROUP, PID)
+
+
+def test_manager_query_uses_only_local_read_only_command() -> None:
+    with patch("taklebox.providers.worker_cgroup.subprocess.run") as query:
+        query.return_value = subprocess.CompletedProcess([], 0, manager_reply())
+        _manager_delegation(UNIT, GROUP, PID)
+    args, kwargs = query.call_args
+    assert args[0][0] == "/usr/bin/systemctl"
+    assert args[0][-3:] == ("show", "--", UNIT)
+    assert "--user" in args[0]
+    assert kwargs["timeout"] == 1.0
+    assert kwargs["check"] is True
+    assert kwargs["env"]["XDG_RUNTIME_DIR"] == f"/run/user/{os.geteuid()}"
+    assert "DBUS_SESSION_BUS_ADDRESS" not in kwargs["env"]
+
+
+@pytest.mark.parametrize("marker", [b"1", OSError(errno.ENODATA, "absent")])
+def test_manager_attestation_required_even_with_positive_marker(
+    marker: bytes | OSError,
+) -> None:
+    with (
+        patch("taklebox.providers.worker_cgroup.os.getxattr") as attribute,
+        patch("taklebox.providers.worker_cgroup._manager_delegation") as manager,
+        patch("taklebox.providers.worker_cgroup.os.access", return_value=True),
+    ):
+        if isinstance(marker, OSError):
+            attribute.side_effect = marker
+        else:
+            attribute.return_value = marker
+        _verify_delegation(42, UNIT, GROUP, PID)
+        manager.assert_called_once_with(UNIT, GROUP, PID)
+        manager.side_effect = subprocess.TimeoutExpired("systemctl", 1)
+        with pytest.raises(subprocess.TimeoutExpired):
+            _verify_delegation(42, UNIT, GROUP, PID)
+
+
+@pytest.mark.parametrize("marker", [b"0", b"", b"1\x00", OSError(errno.EACCES, "denied")])
+def test_contradictory_or_unreadable_marker_refused(marker: bytes | OSError) -> None:
+    with (
+        patch("taklebox.providers.worker_cgroup.os.getxattr") as attribute,
+        patch("taklebox.providers.worker_cgroup._manager_delegation") as manager,
+        pytest.raises(ContainmentError),
+    ):
+        if isinstance(marker, OSError):
+            attribute.side_effect = marker
+        else:
+            attribute.return_value = marker
+        _verify_delegation(42, UNIT, GROUP, PID)
+    manager.assert_not_called()
+
+
+def test_manager_attestation_does_not_replace_kernel_access_checks() -> None:
+    with (
+        patch("taklebox.providers.worker_cgroup.os.getxattr", return_value=b"1"),
+        patch("taklebox.providers.worker_cgroup._manager_delegation"),
+        patch("taklebox.providers.worker_cgroup.os.access", return_value=False),
+        pytest.raises(ContainmentError),
+    ):
+        _verify_delegation(42, UNIT, GROUP, PID)

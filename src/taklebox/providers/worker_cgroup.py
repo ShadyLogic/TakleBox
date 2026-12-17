@@ -1,7 +1,9 @@
 """Linux cgroup v2 exclusive synthetic worker scope, not a general cgroup API."""
 
+import errno
 import os
 import stat
+import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -161,14 +163,103 @@ def _key(text: str, name: str) -> str:
     return matches[0][0]
 
 
+def _manager_fields(unit: str, path: str, pid: int) -> dict[str, str]:
+    return {
+        "Id": unit,
+        "ControlGroup": path,
+        "MainPID": str(pid),
+        "Transient": "yes",
+        "Delegate": "yes",
+        "DelegateSubgroup": "owner",
+        "Type": "exec",
+        "Restart": "no",
+        "KillMode": "control-group",
+        "NoNewPrivileges": "yes",
+        "NotifyAccess": "none",
+        "RuntimeMaxUSec": "10s",
+        "TimeoutStopUSec": "2s",
+    }
+
+
+def _validate_manager_reply(raw: bytes, unit: str, path: str, pid: int) -> None:
+    """Strict matching of trusted local user-manager properties."""
+    expected = _manager_fields(unit, path, pid)
+    if len(raw) > _MAX_READ:
+        raise ContainmentError()
+    values: dict[str, str] = {}
+    for line in raw.decode("ascii").splitlines():
+        name, separator, value = line.partition("=")
+        if not separator or name in values:
+            raise ContainmentError()
+        values[name] = value
+    controllers = values.pop("DelegateControllers", "").split()
+    if values != expected or sorted(controllers) != sorted(_CONTROLLERS):
+        raise ContainmentError()
+
+
+def _manager_delegation(unit: str, path: str, pid: int) -> None:
+    """Query only the current exact unit via the local same-UID user manager.
+
+    The fixed trusted systemctl child is reaped before sole-owner readback.
+    No inherited bus address, pager, credentials or arbitrary command.
+    Manager configuration is necessary but not kernel enforcement evidence.
+    """
+    properties = (*_manager_fields(unit, path, pid), "DelegateControllers")
+    result = subprocess.run(
+        (
+            "/usr/bin/systemctl",
+            "--user",
+            "--no-pager",
+            "--no-ask-password",
+            "--all",
+            *(f"--property={name}" for name in properties),
+            "show",
+            "--",
+            unit,
+        ),
+        env={
+            "PATH": "/usr/bin:/bin",
+            "LC_ALL": "C",
+            "XDG_RUNTIME_DIR": f"/run/user/{os.geteuid()}",
+            "SYSTEMD_COLORS": "0",
+        },
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=1.0,
+        check=True,
+    )
+    _validate_manager_reply(result.stdout, unit, path, pid)
+
+
+def _verify_delegation(root: int, unit: str, path: str, pid: int) -> None:
+    # systemd 259.9 applies the delegation xattr only from the system manager.
+    # Missing data is not a negative assertion. Other errors or contradictions
+    # remain fatal, and the user-manager receipt is required even if present.
+    try:
+        marker = os.getxattr(root, "user.delegate")
+    except OSError as error:
+        if error.errno != errno.ENODATA:
+            raise ContainmentError() from None
+    else:
+        if marker != b"1":
+            raise ContainmentError()
+    _manager_delegation(unit, path, pid)
+    if not os.access(".", os.W_OK | os.X_OK, dir_fd=root, effective_ids=True):
+        raise ContainmentError()
+    for name in ("cgroup.procs", "cgroup.subtree_control"):
+        if not os.access(name, os.W_OK, dir_fd=root, effective_ids=True):
+            raise ContainmentError()
+
+
 class ExclusiveScope:
     """Only a new worker leaf beneath the current dedicated systemd unit.
 
     No path/PID supplied by a model; no adoption, arbitrary group kill, or
     fallback. Operator must launch the trusted owner as the sole main process
     of a new transient Delegate service with the reviewed outer properties.
-    Kernel xattr, mount identity and membership are necessary checks, not
-    independent attestation of every systemd service property. A same-UID
+    Exact user-manager properties and kernel mount/membership/readbacks are
+    required; a present delegation xattr must agree. A same-UID
     malicious peer or compromised host is outside this trust model.
     """
 
@@ -200,8 +291,8 @@ class ExclusiveScope:
             _mount_match(self._owner, self._mount_id)
             self._verify_owner()
             check = ScopeCheck.DELEGATION
-            if os.getxattr(self._root, "user.delegate") != b"1":
-                raise ContainmentError()
+            _verify_delegation(self._root, unit, self._path[:-6], self._pid)
+            self._verify_owner()
             check = ScopeCheck.TOPOLOGY
             if (
                 _dirs(self._root) != {"owner"}
