@@ -28,6 +28,8 @@ class IncidentLease:
     Persist an unresolved marker before acquiring a worker. Hold the directory
     lock until close. A crash, ambiguous acquisition or failed cleanup leaves
     the marker; a different owner cannot acquire it even after the lock drops.
+    Any other directory entry also blocks acquisition, including a recovery
+    interlock. Inspect under the exclusive lock, not just in a launcher.
     This assumes reliable local storage and trusted same-UID owner/ancestors,
     not a malicious local administrator. No automatic recovery or overwrite.
     """
@@ -48,6 +50,8 @@ class IncidentLease:
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
                 raise IncidentError()
             fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.listdir(self._fd):
+                raise IncidentError()
             self._create_marker()
         except BaseException as error:
             self.close()
@@ -81,6 +85,8 @@ class IncidentLease:
             os.close(fd)
 
     def _verify_marker(self) -> None:
+        if set(os.listdir(self._fd)) != {_MARKER}:
+            raise IncidentError()
         fd = os.open(
             _MARKER,
             os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,

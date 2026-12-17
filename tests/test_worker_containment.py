@@ -146,6 +146,48 @@ def test_lease_excludes_concurrent_owner_then_allows_clean_reuse(tmp_path: Path)
         second.close()
 
 
+@pytest.mark.parametrize("kind", ["interlock", "unknown", "symlink", "directory"])
+def test_nonempty_incident_directory_blocks_acquisition(tmp_path: Path, kind: str) -> None:
+    directory = private_dir(tmp_path)
+    entry = directory / (".reconciliation-incomplete" if kind == "interlock" else "unexpected")
+    if kind == "symlink":
+        entry.symlink_to(tmp_path / "missing")
+    elif kind == "directory":
+        entry.mkdir()
+    else:
+        entry.write_text("preserve evidence")
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OWNER)
+    assert list(directory.iterdir()) == [entry]
+    assert not (directory / MARKER).exists()
+
+
+def test_incident_listing_failure_refuses_acquisition(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    with (
+        patch("taklebox.providers.worker_incident.os.listdir", side_effect=OSError()),
+        pytest.raises(IncidentError),
+    ):
+        IncidentLease(directory, OWNER)
+    assert not list(directory.iterdir())
+
+
+def test_unexpected_entry_prevents_resolution(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        hold = directory / ".reconciliation-incomplete"
+        hold.write_text("preserve evidence")
+        with pytest.raises(IncidentError):
+            lease.resolve(evidence(), 100, clock=lambda: 1)
+        assert (directory / MARKER).read_text() == OWNER + "\n"
+        assert hold.read_text() == "preserve evidence"
+    finally:
+        lease.close()
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OTHER)
+
+
 def test_incomplete_or_late_evidence_never_clears(tmp_path: Path) -> None:
     directory = private_dir(tmp_path)
     lease = IncidentLease(directory, OWNER)
