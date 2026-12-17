@@ -10,7 +10,12 @@ from enum import StrEnum
 from pathlib import Path
 
 from taklebox.providers.worker_cgroup import ContainmentError, ExclusiveScope, ScopeCheck
-from taklebox.providers.worker_child import OwnedChild
+from taklebox.providers.worker_child import (
+    ChildCheck,
+    ChildEvidenceError,
+    OwnedChild,
+    require_owner_runtime,
+)
 from taklebox.providers.worker_incident import IncidentLease
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState, CleanupSupervisor
 
@@ -174,10 +179,15 @@ class FixtureWorker:
 
 class ProbeStage(StrEnum):
     STORAGE = "storage"
+    OWNER_RUNTIME = "owner-runtime"
     SCOPE = "scope"
     INCIDENT = "incident"
     CREATE = "create"
-    BOOTSTRAP = "bootstrap"
+    NAMESPACE_REFERENCE = "namespace-reference"
+    BOOTSTRAP_SPAWN = "bootstrap-spawn"
+    PIDFD_OPEN = "pidfd-open"
+    PIDFD_WAIT = "pidfd-wait"
+    SUPERVISOR_INIT = "supervisor-init"
     ATTACH_RELEASE = "attach-release"
     SUPERVISION = "supervision"
     RESOLVE = "resolve"
@@ -202,6 +212,8 @@ def preflight(owner: str, directory: Path, progress: ProbeProgress) -> None:
     """Read-only owner-side checks; no lease, cgroup writes or worker launch."""
     progress.stage = ProbeStage.STORAGE
     _check_storage(directory)
+    progress.stage = ProbeStage.OWNER_RUNTIME
+    require_owner_runtime()
     progress.stage = ProbeStage.SCOPE
     scope = ExclusiveScope(owner)
     try:
@@ -216,6 +228,39 @@ def preflight(owner: str, directory: Path, progress: ProbeProgress) -> None:
             raise ContainmentError()
     finally:
         scope.close()
+
+
+def _abort_unreleased(
+    process: subprocess.Popen[bytes],
+    child: OwnedChild | None,
+    deadline_ns: int,
+    boot_ceiling: int,
+) -> None:
+    """Best-effort bounded EOF/reap before release; never resolve the incident.
+
+    Before OwnedChild exists, Popen retains exclusive direct-child wait
+    authority. No PID-only signal or adoption. Once pinned, use only that
+    owner. On any fault or timeout the dedicated manager is the fallback.
+    """
+    try:
+        if process.stdin is not None:
+            process.stdin.close()
+        if process.stdout is not None:
+            process.stdout.close()
+        while (
+            time.monotonic_ns() < deadline_ns
+            and time.clock_gettime_ns(time.CLOCK_BOOTTIME) < boot_ceiling
+        ):
+            if child is None:
+                if process.poll() is not None:
+                    return
+            elif child.reap_if_exited():
+                child.close()
+                return
+            time.sleep(0.02)
+    except Exception:
+        # Do not hide the original failure or claim successful cleanup.
+        return
 
 
 def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None = None) -> None:
@@ -234,6 +279,13 @@ def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None =
     boot_ceiling = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 10_000_000_000
     work_deadline = start + 5_000_000_000
     session_deadline = start + 10_000_000_000
+    progress.stage = ProbeStage.OWNER_RUNTIME
+    require_owner_runtime()
+    if (
+        time.monotonic_ns() >= work_deadline
+        or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_ceiling - 5_000_000_000
+    ):
+        raise ContainmentError()
     progress.stage = ProbeStage.SCOPE
     scope = ExclusiveScope(owner)
     try:
@@ -242,8 +294,14 @@ def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None =
         try:
             progress.stage = ProbeStage.CREATE
             scope.create()
-            progress.stage = ProbeStage.BOOTSTRAP
+            progress.stage = ProbeStage.NAMESPACE_REFERENCE
             argv = fixture_argv()
+            progress.stage = ProbeStage.BOOTSTRAP_SPAWN
+            if (
+                time.monotonic_ns() >= work_deadline
+                or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_ceiling - 5_000_000_000
+            ):
+                raise ContainmentError()
             process = subprocess.Popen(
                 ("/usr/bin/python3", "-I", "-S", "-B", "-c", _BOOTSTRAP, *argv),
                 stdin=subprocess.PIPE,
@@ -252,17 +310,36 @@ def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None =
                 env={},
                 close_fds=True,
             )
+            child: OwnedChild | None = None
             try:
-                child = OwnedChild(process)
-                worker = FixtureWorker(owner, scope, process, child)
-                supervisor = CleanupSupervisor(
-                    owner,
-                    work_deadline,
-                    session_deadline,
-                    worker,
-                    lambda: None,
-                    worker.close_input,
-                )
+                try:
+                    progress.stage = ProbeStage.PIDFD_OPEN
+                    try:
+                        child = OwnedChild(process)
+                    except ChildEvidenceError as error:
+                        if error.check == ChildCheck.PIDFD_WAIT:
+                            progress.stage = ProbeStage.PIDFD_WAIT
+                        raise
+                    progress.stage = ProbeStage.SUPERVISOR_INIT
+                    worker = FixtureWorker(owner, scope, process, child)
+                    supervisor = CleanupSupervisor(
+                        owner,
+                        work_deadline,
+                        session_deadline,
+                        worker,
+                        lambda: None,
+                        worker.close_input,
+                    )
+                except BaseException:
+                    # The gate has never been released. Keep the durable
+                    # incident even if this best-effort local reap succeeds.
+                    _abort_unreleased(
+                        process,
+                        child,
+                        min(time.monotonic_ns() + 1_000_000_000, session_deadline),
+                        boot_ceiling,
+                    )
+                    raise
                 try:
                     progress.stage = ProbeStage.ATTACH_RELEASE
                     if time.monotonic_ns() >= work_deadline:

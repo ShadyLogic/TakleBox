@@ -21,10 +21,18 @@ from taklebox.providers.worker_cgroup import (
     membership,
     mount_id,
 )
-from taklebox.providers.worker_child import OwnedChild
+from taklebox.providers.worker_child import ChildCheck, ChildEvidenceError, OwnedChild
 from taklebox.providers.worker_incident import IncidentError, IncidentLease
 from taklebox.providers.worker_owner import HEARTBEAT_NS, OwnerError, OwnerWatchdog
-from taklebox.providers.worker_probe import ProbeProgress, ProbeStage, fixture_argv, main, preflight
+from taklebox.providers.worker_probe import (
+    ProbeProgress,
+    ProbeStage,
+    _abort_unreleased,
+    fixture_argv,
+    main,
+    preflight,
+    run_fixture,
+)
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState
 
 OWNER = "a" * 64
@@ -442,6 +450,7 @@ def test_preflight_never_acquires_or_launches(tmp_path: Path) -> None:
     progress = ProbeProgress()
     with (
         patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
         patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
         patch("taklebox.providers.worker_probe.IncidentLease") as lease,
         patch("taklebox.providers.worker_probe.subprocess.Popen") as launch,
@@ -476,6 +485,7 @@ def test_preflight_failure_reports_fixed_scope_check(
     with (
         patch.object(sys, "argv", args),
         patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
         patch(
             "taklebox.providers.worker_probe.ExclusiveScope",
             side_effect=ContainmentError(ScopeCheck.DELEGATION),
@@ -616,3 +626,164 @@ def test_manager_attestation_does_not_replace_kernel_access_checks() -> None:
         pytest.raises(ContainmentError),
     ):
         _verify_delegation(42, UNIT, GROUP, PID)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_owner_runtime_refusal_precedes_ownership(tmp_path: Path, read_only: bool) -> None:
+    directory = private_dir(tmp_path)
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch(
+            "taklebox.providers.worker_probe.require_owner_runtime",
+            side_effect=ChildEvidenceError(),
+        ),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch("taklebox.providers.worker_probe.IncidentLease") as lease,
+        patch("taklebox.providers.worker_probe.subprocess.Popen") as launch,
+        pytest.raises(ChildEvidenceError),
+    ):
+        if read_only:
+            preflight(OWNER, directory, progress)
+        else:
+            run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == ProbeStage.OWNER_RUNTIME
+    scope.assert_not_called()
+    lease.assert_not_called()
+    launch.assert_not_called()
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_unreleased_cleanup_reaps_without_pid_signals(pinned: bool) -> None:
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    process.poll.return_value = 2
+    child = Mock(spec=OwnedChild) if pinned else None
+    if child is not None:
+        child.reap_if_exited.return_value = True
+    with (
+        patch("taklebox.providers.worker_probe.time.monotonic_ns", return_value=1),
+        patch("taklebox.providers.worker_probe.time.clock_gettime_ns", return_value=1),
+    ):
+        _abort_unreleased(process, child, 100, 100)
+    process.stdin.close.assert_called_once()
+    process.stdin.write.assert_not_called()
+    process.stdout.close.assert_called_once()
+    process.kill.assert_not_called()
+    process.terminate.assert_not_called()
+    if child is None:
+        process.poll.assert_called_once()
+    else:
+        process.poll.assert_not_called()
+        child.reap_if_exited.assert_called_once()
+        child.close.assert_called_once()
+        child.kill.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("check", "stage"),
+    [
+        (ChildCheck.PIDFD_OPEN, ProbeStage.PIDFD_OPEN),
+        (ChildCheck.PIDFD_WAIT, ProbeStage.PIDFD_WAIT),
+    ],
+)
+def test_partial_bootstrap_keeps_incident(
+    tmp_path: Path, check: ChildCheck, stage: ProbeStage
+) -> None:
+    directory = private_dir(tmp_path)
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    process.poll.return_value = 2
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch("taklebox.providers.worker_probe.fixture_argv", return_value=("/usr/bin/bwrap",)),
+        patch("taklebox.providers.worker_probe.subprocess.Popen", return_value=process),
+        patch("taklebox.providers.worker_probe.OwnedChild", side_effect=ChildEvidenceError(check)),
+        pytest.raises(ChildEvidenceError),
+    ):
+        run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == stage
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    process.stdin.write.assert_not_called()
+    process.poll.assert_called_once()
+    scope.return_value.attach.assert_not_called()
+    scope.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", [ProbeStage.NAMESPACE_REFERENCE, ProbeStage.BOOTSTRAP_SPAWN])
+def test_bootstrap_refusal_before_child_creation(tmp_path: Path, stage: ProbeStage) -> None:
+    directory = private_dir(tmp_path)
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch(
+            "taklebox.providers.worker_probe.fixture_argv", return_value=("/usr/bin/bwrap",)
+        ) as argv,
+        patch("taklebox.providers.worker_probe.subprocess.Popen", side_effect=OSError()) as spawn,
+        patch("taklebox.providers.worker_probe.OwnedChild") as own,
+        pytest.raises(OSError),
+    ):
+        if stage == ProbeStage.NAMESPACE_REFERENCE:
+            argv.side_effect = OSError()
+        run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == stage
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    if stage == ProbeStage.NAMESPACE_REFERENCE:
+        spawn.assert_not_called()
+    else:
+        spawn.assert_called_once()
+    own.assert_not_called()
+    scope.return_value.attach.assert_not_called()
+
+
+def test_supervisor_init_failure_reaps_only_through_pinned_owner(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    child = Mock(spec=OwnedChild)
+    child.reap_if_exited.return_value = True
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.require_owner_runtime"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch("taklebox.providers.worker_probe.fixture_argv", return_value=("/usr/bin/bwrap",)),
+        patch("taklebox.providers.worker_probe.subprocess.Popen", return_value=process),
+        patch("taklebox.providers.worker_probe.OwnedChild", return_value=child),
+        patch("taklebox.providers.worker_probe.CleanupSupervisor", side_effect=ValueError()),
+        pytest.raises(ValueError),
+    ):
+        run_fixture(OWNER, directory, progress=progress)
+    assert progress.stage == ProbeStage.SUPERVISOR_INIT
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    process.stdin.write.assert_not_called()
+    process.poll.assert_not_called()
+    child.reap_if_exited.assert_called_once()
+    child.close.assert_called_once()
+    scope.return_value.attach.assert_not_called()
+
+
+def test_unreleased_cleanup_does_not_wait_past_original_deadline() -> None:
+    process = Mock(spec=subprocess.Popen)
+    process.stdin = Mock()
+    process.stdout = Mock()
+    process.poll.return_value = None
+    with (
+        patch("taklebox.providers.worker_probe.time.monotonic_ns", side_effect=[1, 100]),
+        patch("taklebox.providers.worker_probe.time.clock_gettime_ns", return_value=1),
+        patch("taklebox.providers.worker_probe.time.sleep") as sleep,
+    ):
+        _abort_unreleased(process, None, 100, 100)
+    process.poll.assert_called_once()
+    sleep.assert_called_once()
+    process.kill.assert_not_called()
+    process.terminate.assert_not_called()
