@@ -1,0 +1,268 @@
+"""Explicit fixed, model-free containment smoke candidate; never a live provider."""
+
+import argparse
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from taklebox.providers.worker_cgroup import ContainmentError, ExclusiveScope
+from taklebox.providers.worker_child import OwnedChild
+from taklebox.providers.worker_incident import IncidentLease
+from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState, CleanupSupervisor
+
+_BOOTSTRAP = """
+import os, sys
+if sys.stdin.buffer.read(1) != b'R':
+    sys.exit(2)
+os.execve(sys.argv[1], sys.argv[1:], {})
+"""
+_NAMESPACES = ("user", "pid", "net", "ipc", "uts", "cgroup")
+_FIXTURE = """
+import os, sys
+names = ("user", "pid", "net", "ipc", "uts", "cgroup")
+if len(sys.argv) != 8:
+    sys.exit(2)
+for name, expected in zip(names, sys.argv[1:7], strict=True):
+    if os.readlink("/proc/self/ns/" + name) == expected:
+        sys.exit(2)
+if os.readlink("/proc/self/ns/time") != sys.argv[7]:
+    sys.exit(2)
+with open("/proc/self/status", encoding="ascii") as stream:
+    status = dict(line.split(":", 1) for line in stream if ":" in line)
+if os.geteuid() == 0 or int(status["CapEff"].strip(), 16) != 0:
+    sys.exit(2)
+if status["NoNewPrivs"].strip() != "1":
+    sys.exit(2)
+for path in ("/", "/usr", "/proc"):
+    if not os.statvfs(path).f_flag & os.ST_RDONLY:
+        sys.exit(2)
+for path in ("/home", "/run/user", "/sys/fs/cgroup", "/dev"):
+    if os.path.exists(path):
+        sys.exit(2)
+fds = [name for name in os.listdir("/proc/self/fd")
+       if os.path.exists("/proc/self/fd/" + name)]
+if set(fds) != {"0", "1", "2"}:
+    sys.exit(2)
+os.write(1, b"fixture-ok\\n")
+"""
+# Only the reviewed fixed fixture; never caller/model-supplied command or mount.
+
+
+def fixture_argv() -> tuple[str, ...]:
+    namespaces = tuple(os.readlink(f"/proc/self/ns/{name}") for name in (*_NAMESPACES, "time"))
+    return (
+        "/usr/bin/bwrap",
+        "--unshare-user",
+        "--disable-userns",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup",
+        "--die-with-parent",
+        "--new-session",
+        "--cap-drop",
+        "ALL",
+        "--clearenv",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--symlink",
+        "usr/lib",
+        "/lib",
+        "--symlink",
+        "usr/lib64",
+        "/lib64",
+        "--proc",
+        "/proc",
+        "--remount-ro",
+        "/proc",
+        "--remount-ro",
+        "/",
+        "--chdir",
+        "/",
+        "--",
+        "/usr/bin/python3",
+        "-I",
+        "-S",
+        "-B",
+        "-c",
+        _FIXTURE,
+        *namespaces,
+    )
+
+
+class FixtureWorker:
+    """Trusted fixed smoke driver. Never treat fixture output as native attestation."""
+
+    def __init__(
+        self, owner: str, scope: ExclusiveScope, process: subprocess.Popen[bytes], child: OwnedChild
+    ) -> None:
+        self._owner = owner
+        self._scope = scope
+        self._process = process
+        self._child = child
+        self._released = False
+        self._evidence: CleanupEvidence | None = None
+
+    def release(self, deadline_ns: int, boot_work_deadline: int) -> None:
+        if self._released or self._process.stdin is None:
+            raise ContainmentError()
+        self._scope.attach(self._child)
+        if (
+            time.monotonic_ns() >= deadline_ns
+            or time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= boot_work_deadline
+        ):
+            raise ContainmentError()
+        self._released = True
+        if self._process.stdin.write(b"R") != 1:
+            raise ContainmentError()
+        self._process.stdin.flush()
+        self.close_input()
+
+    def close_input(self) -> None:
+        if self._process.stdin is not None:
+            self._process.stdin.close()
+
+    def request_abort(self) -> None:
+        self.close_input()
+
+    def terminate(self) -> None:
+        self._child.terminate()
+
+    def kill(self) -> None:
+        self._scope.kill()
+
+    def leader_exited(self) -> bool:
+        return self._child.reap_if_exited()
+
+    def observe(self) -> CleanupEvidence:
+        if self._evidence is not None:
+            return self._evidence
+        reaped = self._child.reap_if_exited()
+        empty = self._scope.empty()
+        if not reaped or not empty:
+            return CleanupEvidence(self._owner, reaped, empty, False, False, False)
+        stdout = self._process.stdout
+        if stdout is None:
+            raise ContainmentError()
+        os.set_blocking(stdout.fileno(), False)
+        try:
+            raw = os.read(stdout.fileno(), 64)
+            eof = os.read(stdout.fileno(), 1) == b""
+        finally:
+            stdout.close()
+        self.close_input()
+        self._child.close()
+        self._scope.remove()
+        # Only our fixed, reviewed fixture has this meaning. It has no socket
+        # creation, descriptor transfer, model, tool or native evaluation code.
+        # Require successful exit AND exact local assertions, not output alone.
+        passed = self._released and self._process.returncode == 0 and raw == b"fixture-ok\n" and eof
+        self._evidence = CleanupEvidence(self._owner, True, True, eof, passed, passed)
+        return self._evidence
+
+    def close_handles(self) -> None:
+        self.close_input()
+        if self._process.stdout is not None:
+            self._process.stdout.close()
+
+
+def run_fixture(owner: str, directory: Path) -> None:
+    """One tiny standalone C1 smoke, only inside the exact dedicated user unit.
+
+    Require a canonical directory on non-root storage; the operator must
+    verify the exact intended mount and reuse the same incident directory.
+    No external executor lifetime channel yet. The trusted service main owns
+    the child independently; manager fallback and owner-death tests are later
+    gates. On any ambiguity, leave marker and exit nonzero for unit cleanup.
+    """
+    if (
+        not directory.is_absolute()
+        or directory.resolve(strict=True) != directory
+        or directory.stat().st_dev == Path("/").stat().st_dev
+        or os.geteuid() == 0
+    ):
+        raise ContainmentError()
+    start = time.monotonic_ns()
+    boot_ceiling = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 10_000_000_000
+    work_deadline = start + 5_000_000_000
+    session_deadline = start + 10_000_000_000
+    scope = ExclusiveScope(owner)
+    try:
+        lease = IncidentLease(directory, owner)
+        try:
+            scope.create()
+            argv = fixture_argv()
+            process = subprocess.Popen(
+                ("/usr/bin/python3", "-I", "-S", "-B", "-c", _BOOTSTRAP, *argv),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={},
+                close_fds=True,
+            )
+            try:
+                child = OwnedChild(process)
+                worker = FixtureWorker(owner, scope, process, child)
+                supervisor = CleanupSupervisor(
+                    owner,
+                    work_deadline,
+                    session_deadline,
+                    worker,
+                    lambda: None,
+                    worker.close_input,
+                )
+                try:
+                    if time.monotonic_ns() >= work_deadline:
+                        raise ContainmentError()
+                    worker.release(work_deadline, boot_ceiling - 5_000_000_000)
+                    while True:
+                        boot_now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                        if boot_now >= boot_ceiling:
+                            raise ContainmentError()
+                        if supervisor.state == CleanupState.ACTIVE and (
+                            boot_now >= boot_ceiling - 5_000_000_000 or worker.leader_exited()
+                        ):
+                            supervisor.stop()
+                        state = supervisor.poll()
+                        if state == CleanupState.BLOCKED:
+                            raise ContainmentError()
+                        if state == CleanupState.CLEAN:
+                            evidence = supervisor.clean_evidence
+                            if evidence is None:
+                                raise ContainmentError()
+                            lease.resolve(evidence, supervisor.cleanup_deadline_ns)
+                            return
+                        time.sleep(0.02)
+                finally:
+                    worker.close_handles()
+            finally:
+                # No implicit Popen wait on failure; manager owns final fallback.
+                for stream in (process.stdin, process.stdout):
+                    if stream is not None:
+                        stream.close()
+        finally:
+            lease.close()
+    finally:
+        scope.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Fixed rootless containment smoke; no inference")
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--incident-directory", required=True, type=Path)
+    parser.add_argument("--confirm-synthetic", action="store_true", required=True)
+    args = parser.parse_args()
+    try:
+        run_fixture(args.owner, args.incident_directory)
+    except Exception:
+        print("BLOCKED: containment smoke incomplete; reconcile unresolved ownership")
+        return 1
+    print("PASS: fixed containment smoke only; native qualification NOT RUN")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

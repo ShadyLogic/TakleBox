@@ -1,0 +1,416 @@
+"""Offline containment policy, incident and read-only identity regressions."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+from taklebox.providers.worker_cgroup import (
+    OUTER,
+    WORKER,
+    ContainmentError,
+    ExclusiveScope,
+    membership,
+    mount_id,
+)
+from taklebox.providers.worker_child import OwnedChild
+from taklebox.providers.worker_incident import IncidentError, IncidentLease
+from taklebox.providers.worker_owner import HEARTBEAT_NS, OwnerError, OwnerWatchdog
+from taklebox.providers.worker_probe import fixture_argv
+from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState
+
+OWNER = "a" * 64
+OTHER = "b" * 64
+MARKER = "unresolved-worker"
+MEMBERSHIP = "/user.slice/unit.service/owner"
+MOUNT = "42 21 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec - cgroup2 cgroup rw,nsdelegate"
+
+
+def private_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "incident"
+    directory.mkdir(mode=0o700)
+    return directory
+
+
+def evidence(owner: str = OWNER, *, complete: bool = True) -> CleanupEvidence:
+    return CleanupEvidence(owner, True, complete, True, True, True)
+
+
+def test_v2_membership_ignores_legacy_net_cls() -> None:
+    assert membership(f"1:net_cls:/\n0::{MEMBERSHIP}\n") == MEMBERSHIP
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["1:net_cls:/", "0::/", "0::relative", "0::/a/../b", "0::/a//b", "0::/a\n0::/b"],
+)
+def test_invalid_membership(value: str) -> None:
+    with pytest.raises(ContainmentError):
+        membership(value)
+
+
+def test_writable_full_root_mount_identity() -> None:
+    assert mount_id(MOUNT) == 42
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        MOUNT.replace("rw,nosuid", "ro,nosuid"),
+        MOUNT.replace("cgroup2", "cgroup"),
+        MOUNT.replace("rw,nsdelegate", "rw"),
+        MOUNT.replace(" / /sys/fs", " /partial /sys/fs"),
+        MOUNT + "\n" + MOUNT,
+    ],
+)
+def test_wrong_mount_refused(value: str) -> None:
+    with pytest.raises(ContainmentError):
+        mount_id(value)
+
+
+def test_shared_scope_refused_before_opening_or_mutating() -> None:
+    with (
+        patch("taklebox.providers.worker_cgroup._proc", return_value="0::/shared/owner"),
+        patch("taklebox.providers.worker_cgroup._write") as write,
+        pytest.raises(ContainmentError),
+    ):
+        ExclusiveScope(OWNER)
+    write.assert_not_called()
+
+
+def test_fixed_limits_and_isolation_arguments() -> None:
+    assert OUTER.fields() == {
+        "cpu.max": "100000 100000",
+        "memory.max": "134217728",
+        "memory.swap.max": "0",
+        "pids.max": "16",
+    }
+    assert WORKER.fields() == {
+        "cpu.max": "50000 100000",
+        "memory.max": "67108864",
+        "memory.swap.max": "0",
+        "pids.max": "8",
+    }
+    argv = fixture_argv()
+    assert argv[0] == "/usr/bin/bwrap"
+    for flag in (
+        "--unshare-user",
+        "--disable-userns",
+        "--unshare-pid",
+        "--unshare-net",
+        "--unshare-cgroup",
+        "--die-with-parent",
+        "--clearenv",
+        "--remount-ro",
+    ):
+        assert flag in argv
+    assert "--bind" not in argv
+    assert "--dev" not in argv
+    assert "--share-net" not in argv
+
+
+def test_lease_excludes_concurrent_owner_then_allows_clean_reuse(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        assert (directory / MARKER).read_text() == OWNER + "\n"
+        with pytest.raises(IncidentError):
+            IncidentLease(directory, OTHER)
+        lease.resolve(evidence(), 100, clock=lambda: 1)
+        assert not (directory / MARKER).exists()
+        with pytest.raises(IncidentError):
+            IncidentLease(directory, OTHER)
+    finally:
+        lease.close()
+    second = IncidentLease(directory, OTHER)
+    try:
+        second.resolve(evidence(OTHER), 100, clock=lambda: 1)
+    finally:
+        second.close()
+
+
+def test_incomplete_or_late_evidence_never_clears(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        for item in (evidence(OTHER), evidence(complete=False)):
+            with pytest.raises(IncidentError):
+                lease.resolve(item, 100, clock=lambda: 1)
+        with pytest.raises(IncidentError):
+            lease.resolve(evidence(), 100, clock=lambda: 100)
+    finally:
+        lease.close()
+    assert (directory / MARKER).exists()
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OTHER)
+
+
+def test_symlink_marker_and_nonprivate_directory_refused(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    target = tmp_path / "untouched"
+    target.write_text("fixture")
+    (directory / MARKER).symlink_to(target)
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OWNER)
+    assert target.read_text() == "fixture"
+    directory.chmod(0o755)
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OWNER)
+
+
+def test_replaced_marker_cannot_be_resolved(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        (directory / MARKER).rename(directory / "old")
+        (directory / MARKER).write_text(OWNER + "\n")
+        (directory / MARKER).chmod(0o600)
+        with pytest.raises(IncidentError):
+            lease.resolve(evidence(), 100, clock=lambda: 1)
+    finally:
+        lease.close()
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OTHER)
+
+
+def test_actual_owner_exit_leaves_unresolved_marker(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    script = (
+        "import os,sys; from pathlib import Path; "
+        "from taklebox.providers.worker_incident import IncidentLease; "
+        "lease=IncidentLease(Path(sys.argv[1]),sys.argv[2]); os._exit(0)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script, str(directory), OWNER],
+        check=False,
+        timeout=10,
+        env={},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    assert result.returncode == 0
+    assert (directory / MARKER).read_text() == OWNER + "\n"
+    with pytest.raises(IncidentError):
+        IncidentLease(directory, OTHER)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_000_000_000
+        self.boot = self.now
+
+    def monotonic(self) -> int:
+        return self.now
+
+    def boottime(self) -> int:
+        return self.boot
+
+
+class Driver:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+        self.clean = False
+
+    def request_abort(self) -> None:
+        self.events.append("abort")
+
+    def terminate(self) -> None:
+        self.events.append("term")
+
+    def kill(self) -> None:
+        self.events.append("kill")
+
+    def observe(self) -> CleanupEvidence:
+        return evidence(complete=self.clean)
+
+
+def watchdog(lease: IncidentLease, driver: Driver, clock: Clock) -> OwnerWatchdog:
+    return OwnerWatchdog(
+        lease,
+        driver,
+        clock.now + 10_000_000_000,
+        clock.now + 15_000_000_000,
+        lambda: driver.events.append("results"),
+        lambda: driver.events.append("transport"),
+        clock=clock.monotonic,
+        boottime=clock.boottime,
+    )
+
+
+def test_lifetime_loss_counts_from_last_heartbeat(tmp_path: Path) -> None:
+    lease = IncidentLease(private_dir(tmp_path), OWNER)
+    try:
+        clock, driver = Clock(), Driver()
+        owner = watchdog(lease, driver, clock)
+        clock.now += 100_000_000
+        owner.heartbeat()
+        last = clock.now
+        clock.now += 200_000_000
+        owner.lost_executor()
+        assert owner.supervisor.cleanup_deadline_ns == last + 5_000_000_000
+        assert driver.events == ["results", "transport", "abort"]
+        clock.now = last + 1_000_000_000
+        assert owner.poll() == CleanupState.TERMINATE
+        clock.now = last + 3_000_000_000
+        assert owner.poll() == CleanupState.KILL
+        clock.now = last + 5_000_000_000
+        driver.clean = True
+        assert owner.poll() == CleanupState.BLOCKED
+        assert owner.blocked
+    finally:
+        lease.close()
+    assert (tmp_path / "incident" / MARKER).exists()
+
+
+def test_heartbeat_timeout_and_clean_evidence(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        clock, driver = Clock(), Driver()
+        owner = watchdog(lease, driver, clock)
+        clock.now += HEARTBEAT_NS
+        assert owner.poll() == CleanupState.ABORT
+        with pytest.raises(OwnerError):
+            owner.heartbeat()
+        driver.clean = True
+        assert owner.poll() == CleanupState.CLEAN
+        assert owner.poll() == CleanupState.CLEAN
+        assert not (directory / MARKER).exists()
+    finally:
+        lease.close()
+
+
+def test_suspend_ceiling_blocks_even_when_monotonic_has_not_advanced(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        clock, driver = Clock(), Driver()
+        owner = watchdog(lease, driver, clock)
+        clock.boot += 15_000_000_000
+        assert owner.poll() == CleanupState.BLOCKED
+        assert owner.blocked
+        assert (directory / MARKER).exists()
+    finally:
+        lease.close()
+
+
+def test_pinned_leaf_writes_and_refuses_replacement(tmp_path: Path) -> None:
+    """Ordinary temporary files emulate readbacks; never write real cgroups."""
+    mount = tmp_path / "mount"
+    root = mount / f"taklebox-proof-{OWNER}.service"
+    owner = root / "owner"
+    owner.mkdir(parents=True)
+    current = f"/{root.name}/owner"
+    pid = os.getpid()
+    child_pid = pid + 1
+    writes: list[tuple[str, str]] = []
+    attached = False
+
+    def put(directory: Path, fields: dict[str, str]) -> None:
+        for name, value in fields.items():
+            (directory / name).write_text(value, encoding="ascii")
+
+    put(
+        root,
+        OUTER.fields()
+        | {
+            "cgroup.type": "domain",
+            "cgroup.controllers": "cpu memory pids",
+            "cgroup.subtree_control": "",
+            "cgroup.procs": "",
+        },
+    )
+    put(owner, {"cgroup.procs": str(pid)})
+
+    def proc(path: str) -> str:
+        if path == "/proc/self/mountinfo":
+            return MOUNT
+        if path == "/proc/self/cgroup":
+            return f"0::{current}"
+        if path == f"/proc/{child_pid}/cgroup":
+            return f"0::{current[:-5] + 'worker' if attached else current}"
+        raise AssertionError("unexpected proc read")
+
+    def write(fd: int, name: str, value: str) -> None:
+        nonlocal attached
+        directory = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        assert directory in (root, root / "worker")
+        writes.append((name, value))
+        if name == "cgroup.subtree_control":
+            assert directory == root
+            value = "cpu memory pids"
+        if name == "cgroup.procs":
+            assert directory == root / "worker"
+            assert value == str(child_pid)
+            attached = True
+            put(owner, {"cgroup.procs": str(pid)})
+        put(directory, {name: value})
+
+    mkdir = os.mkdir
+
+    def make_leaf(name: str, *, dir_fd: int) -> None:
+        assert Path(os.readlink(f"/proc/self/fd/{dir_fd}")) == root
+        assert name == "worker"
+        mkdir(name, dir_fd=dir_fd)
+        put(
+            root / name,
+            {
+                "cgroup.type": "domain",
+                "cgroup.events": "populated 0",
+                "cgroup.stat": "nr_descendants 0",
+                "cgroup.procs": "",
+                "cgroup.threads": "",
+                "pids.current": "0",
+            },
+        )
+
+    child = Mock(spec=OwnedChild)
+    child.live_pid.return_value = child_pid
+    with (
+        patch("taklebox.providers.worker_cgroup._MOUNT", str(mount)),
+        patch("taklebox.providers.worker_cgroup.mount_id", return_value=42),
+        patch("taklebox.providers.worker_cgroup._proc", side_effect=proc),
+        patch("taklebox.providers.worker_cgroup._mount_match"),
+        patch("taklebox.providers.worker_cgroup.os.getxattr", return_value=b"1"),
+        patch("taklebox.providers.worker_cgroup._write", side_effect=write),
+        patch("taklebox.providers.worker_cgroup.os.mkdir", side_effect=make_leaf),
+    ):
+        scope = ExclusiveScope(OWNER)
+        try:
+            scope.create()
+            assert scope.empty()
+            put(owner, {"cgroup.procs": f"{pid}\n{child_pid}"})
+            scope.attach(child)
+            assert attached
+            assert writes[-1] == ("cgroup.procs", str(child_pid))
+            scope.kill()
+            assert writes[-1] == ("cgroup.kill", "1")
+            worker = root / "worker"
+            worker.rename(tmp_path / "old-worker")
+            mkdir(worker)
+            # Even a same-name replacement is not the pinned directory.
+            before = writes.copy()
+            with pytest.raises(ContainmentError):
+                scope.kill()
+            assert writes == before
+        finally:
+            scope.close()
+
+
+def test_suspend_reserves_final_five_seconds_for_cleanup(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    lease = IncidentLease(directory, OWNER)
+    try:
+        clock, driver = Clock(), Driver()
+        owner = watchdog(lease, driver, clock)
+        clock.boot += 10_000_000_000
+        assert owner.poll() == CleanupState.ABORT
+        assert driver.events == ["results", "transport", "abort"]
+        with pytest.raises(OwnerError):
+            owner.heartbeat()
+        assert (directory / MARKER).exists()
+    finally:
+        lease.close()
