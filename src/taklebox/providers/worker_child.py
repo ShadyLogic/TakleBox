@@ -109,6 +109,10 @@ class OwnedChild:
         except (AttributeError, OSError):
             raise ChildEvidenceError() from None
 
+    def stop_fixture(self) -> None:
+        """Stop only the gated synthetic descendant case under the trusted owner."""
+        self._signal(signal.SIGSTOP)
+
     def terminate(self) -> None:
         self._signal(signal.SIGTERM)
 

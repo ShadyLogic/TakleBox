@@ -27,7 +27,7 @@ class OwnerWatchdog:
     Caller owns a private lifetime channel. An EOF or stale heartbeat closes
     acceptance and begins the same fixed cleanup policy. No heartbeat renews
     a work/session deadline. The durable lease is acquired before any launch.
-    No real executor-channel wiring or systemd fallback verification here.
+    Only the service main owns escalation and incident resolution.
     """
 
     def __init__(
@@ -40,6 +40,7 @@ class OwnerWatchdog:
         close_transport: Callable[[], None],
         *,
         clock: Callable[[], int] = time.monotonic_ns,
+        boot_ceiling_ns: int | None = None,
         boottime: Callable[[], int] | None = None,
     ) -> None:
         self._lease = lease
@@ -53,6 +54,10 @@ class OwnerWatchdog:
         ):
             raise OwnerError()
         self._boot_ceiling = boot_start + session_deadline_ns - start
+        if boot_ceiling_ns is not None:
+            self._boot_ceiling = min(self._boot_ceiling, boot_ceiling_ns)
+            if self._boot_ceiling <= boot_start + MAX_CLEANUP_NS:
+                raise OwnerError()
         self._last_heartbeat = start
         self._heartbeat_deadline = min(start + HEARTBEAT_NS, work_deadline_ns)
         self._work_deadline = work_deadline_ns
@@ -72,7 +77,7 @@ class OwnerWatchdog:
     def blocked(self) -> bool:
         return self._blocked or self.supervisor.state == CleanupState.BLOCKED
 
-    def heartbeat(self) -> None:
+    def heartbeat(self, sent_ns: int | None = None) -> None:
         """Only the trusted executor lifetime channel can call this."""
         if self.poll() != CleanupState.ACTIVE:
             raise OwnerError()
@@ -80,8 +85,12 @@ class OwnerWatchdog:
         if now >= self._heartbeat_deadline:
             self.supervisor.stop(self._heartbeat_deadline)
             raise OwnerError()
-        self._last_heartbeat = now
-        self._heartbeat_deadline = min(now + HEARTBEAT_NS, self._work_deadline)
+        sent = now if sent_ns is None else sent_ns
+        if not self._last_heartbeat <= sent <= now or now >= sent + HEARTBEAT_NS:
+            self.lost_executor()
+            raise OwnerError()
+        self._last_heartbeat = sent
+        self._heartbeat_deadline = min(sent + HEARTBEAT_NS, self._work_deadline)
 
     def lost_executor(self) -> None:
         # Last heartbeat is a conservative lower bound on disconnect time.

@@ -56,6 +56,32 @@ OUTER = Limits("100000 100000", 128 * 1024**2, 16)
 WORKER = Limits("50000 100000", 64 * 1024**2, 8)
 
 
+class Profile(StrEnum):
+    SMOKE = "smoke"
+    LONG = "long"
+    FULL = "full"
+
+    @property
+    def outer(self) -> Limits:
+        # Owner overhead is outside the independently enforced worker cap.
+        return Limits("500000 100000", 8320 * 1024**2, 80) if self == Profile.FULL else OUTER
+
+    @property
+    def worker(self) -> Limits:
+        return Limits("400000 100000", 8 * 1024**3, 64) if self == Profile.FULL else WORKER
+
+
+@dataclass(frozen=True, slots=True)
+class Counters:
+    cpu_usec: int
+    throttled: int
+    memory: int
+    peak: int
+    oom_kills: int
+    pids_denied: int
+    tasks: int
+
+
 def membership(text: str) -> str:
     """Ignore v1 entries; require one unambiguous absolute v2 membership."""
     matches = [line[3:] for line in text.splitlines() if line.startswith("0::")]
@@ -163,8 +189,10 @@ def _key(text: str, name: str) -> str:
     return matches[0][0]
 
 
-def _manager_fields(unit: str, path: str, pid: int) -> dict[str, str]:
-    return {
+def _manager_fields(
+    unit: str, path: str, pid: int, profile: Profile = Profile.SMOKE
+) -> dict[str, str]:
+    fields = {
         "Id": unit,
         "ControlGroup": path,
         "MainPID": str(pid),
@@ -179,11 +207,18 @@ def _manager_fields(unit: str, path: str, pid: int) -> dict[str, str]:
         "RuntimeMaxUSec": "10s",
         "TimeoutStopUSec": "2s",
     }
+    if profile != Profile.SMOKE:
+        fields.update(
+            RuntimeMaxUSec="15min", NotifyAccess="main", WatchdogUSec="2s", WatchdogSignal="9"
+        )
+    return fields
 
 
-def _validate_manager_reply(raw: bytes, unit: str, path: str, pid: int) -> None:
+def _validate_manager_reply(
+    raw: bytes, unit: str, path: str, pid: int, profile: Profile = Profile.SMOKE
+) -> None:
     """Strict matching of trusted local user-manager properties."""
-    expected = _manager_fields(unit, path, pid)
+    expected = _manager_fields(unit, path, pid, profile)
     if len(raw) > _MAX_READ:
         raise ContainmentError()
     values: dict[str, str] = {}
@@ -197,14 +232,14 @@ def _validate_manager_reply(raw: bytes, unit: str, path: str, pid: int) -> None:
         raise ContainmentError()
 
 
-def _manager_delegation(unit: str, path: str, pid: int) -> None:
+def _manager_delegation(unit: str, path: str, pid: int, profile: Profile = Profile.SMOKE) -> None:
     """Query only the current exact unit via the local same-UID user manager.
 
     The fixed trusted systemctl child is reaped before sole-owner readback.
     No inherited bus address, pager, credentials or arbitrary command.
     Manager configuration is necessary but not kernel enforcement evidence.
     """
-    properties = (*_manager_fields(unit, path, pid), "DelegateControllers")
+    properties = (*_manager_fields(unit, path, pid, profile), "DelegateControllers")
     result = subprocess.run(
         (
             "/usr/bin/systemctl",
@@ -229,10 +264,12 @@ def _manager_delegation(unit: str, path: str, pid: int) -> None:
         timeout=1.0,
         check=True,
     )
-    _validate_manager_reply(result.stdout, unit, path, pid)
+    _validate_manager_reply(result.stdout, unit, path, pid, profile)
 
 
-def _verify_delegation(root: int, unit: str, path: str, pid: int) -> None:
+def _verify_delegation(
+    root: int, unit: str, path: str, pid: int, profile: Profile = Profile.SMOKE
+) -> None:
     # systemd 259.9 applies the delegation xattr only from the system manager.
     # Missing data is not a negative assertion. Other errors or contradictions
     # remain fatal, and the user-manager receipt is required even if present.
@@ -244,7 +281,10 @@ def _verify_delegation(root: int, unit: str, path: str, pid: int) -> None:
     else:
         if marker != b"1":
             raise ContainmentError()
-    _manager_delegation(unit, path, pid)
+    if profile == Profile.SMOKE:
+        _manager_delegation(unit, path, pid)
+    else:
+        _manager_delegation(unit, path, pid, profile)
     if not os.access(".", os.W_OK | os.X_OK, dir_fd=root, effective_ids=True):
         raise ContainmentError()
     for name in ("cgroup.procs", "cgroup.subtree_control"):
@@ -263,7 +303,10 @@ class ExclusiveScope:
     malicious peer or compromised host is outside this trust model.
     """
 
-    def __init__(self, owner: str) -> None:
+    def __init__(self, owner: str, profile: Profile = Profile.SMOKE) -> None:
+        if type(profile) is not Profile:
+            raise ContainmentError()
+        self.profile = profile
         if not valid_owner(owner):
             raise ContainmentError(ScopeCheck.OWNER_ID)
         self._pid = os.getpid()
@@ -291,7 +334,7 @@ class ExclusiveScope:
             _mount_match(self._owner, self._mount_id)
             self._verify_owner()
             check = ScopeCheck.DELEGATION
-            _verify_delegation(self._root, unit, self._path[:-6], self._pid)
+            _verify_delegation(self._root, unit, self._path[:-6], self._pid, profile)
             self._verify_owner()
             check = ScopeCheck.TOPOLOGY
             if (
@@ -311,7 +354,7 @@ class ExclusiveScope:
             ):
                 raise ContainmentError()
             check = ScopeCheck.OUTER_LIMITS
-            _check_fields(self._root, OUTER.fields())
+            _check_fields(self._root, self.profile.outer.fields())
         except BaseException as error:
             self.close()
             if isinstance(error, Exception):
@@ -352,9 +395,8 @@ class ExclusiveScope:
             _write(self._worker, name, value)
         _check_fields(self._worker, fields)
 
-    @staticmethod
-    def _worker_fields() -> dict[str, str]:
-        return WORKER.fields() | {
+    def _worker_fields(self) -> dict[str, str]:
+        return self.profile.worker.fields() | {
             "memory.oom.group": "1",
             "cgroup.max.descendants": "0",
             "cgroup.max.depth": "0",
@@ -389,6 +431,22 @@ class ExclusiveScope:
             or _read(self._owner, "cgroup.procs") != str(self._pid)
         ):
             raise ContainmentError()
+
+    def counters(self) -> Counters:
+        """Read the attached leaf only. A missing counter is never a zero."""
+        self._verify_worker()
+        _check_fields(self._root, self.profile.outer.fields())
+        _check_fields(self._worker, self._worker_fields())
+        cpu = _read(self._worker, "cpu.stat")
+        return Counters(
+            int(_key(cpu, "usage_usec")),
+            int(_key(cpu, "nr_throttled")),
+            int(_read(self._worker, "memory.current")),
+            int(_read(self._worker, "memory.peak")),
+            int(_key(_read(self._worker, "memory.events.local"), "oom_kill")),
+            int(_key(_read(self._worker, "pids.events"), "max")),
+            int(_read(self._worker, "pids.current")),
+        )
 
     def kill(self) -> None:
         """Recursive kill only on our pinned new leaf; never parent/shared scope."""
