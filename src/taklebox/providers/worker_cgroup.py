@@ -3,6 +3,7 @@
 import os
 import stat
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from taklebox.providers.worker_child import OwnedChild
@@ -14,9 +15,23 @@ _MAX_READ = 65536
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+class ScopeCheck(StrEnum):
+    UNSPECIFIED = "unspecified"
+    OWNER_ID = "owner-id"
+    MEMBERSHIP = "membership"
+    MOUNT = "mount"
+    DIRECTORY = "directory"
+    DELEGATION = "delegation"
+    TOPOLOGY = "topology"
+    CONTROLLERS = "controllers"
+    INITIAL_MEMBERSHIP = "initial-membership"
+    OUTER_LIMITS = "outer-limits"
+
+
 class ContainmentError(RuntimeError):
-    def __init__(self) -> None:
+    def __init__(self, check: ScopeCheck = ScopeCheck.UNSPECIFIED) -> None:
         super().__init__("exclusive cgroup or resource evidence unavailable")
+        self.check = check if type(check) is ScopeCheck else ScopeCheck.UNSPECIFIED
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,20 +174,23 @@ class ExclusiveScope:
 
     def __init__(self, owner: str) -> None:
         if not valid_owner(owner):
-            raise ContainmentError()
+            raise ContainmentError(ScopeCheck.OWNER_ID)
         self._pid = os.getpid()
-        self._path = membership(_proc("/proc/self/cgroup"))
-        unit = f"taklebox-proof-{owner}.service"
-        if not self._path.endswith(f"/{unit}/owner"):
-            raise ContainmentError()
-        self._mount_id = mount_id(_proc("/proc/self/mountinfo"))
         self._root = -1
         self._owner = -1
         self._worker = -1
         self._attached = False
+        check = ScopeCheck.MEMBERSHIP
         try:
+            self._path = membership(_proc("/proc/self/cgroup"))
+            unit = f"taklebox-proof-{owner}.service"
+            if not self._path.endswith(f"/{unit}/owner"):
+                raise ContainmentError()
+            check = ScopeCheck.MOUNT
+            self._mount_id = mount_id(_proc("/proc/self/mountinfo"))
             self._root = os.open(_MOUNT, _DIR)
             _mount_match(self._root, self._mount_id)
+            check = ScopeCheck.DIRECTORY
             for component in self._path[1:].split("/")[:-1]:
                 next_fd = os.open(component, _DIR, dir_fd=self._root)
                 os.close(self._root)
@@ -181,22 +199,32 @@ class ExclusiveScope:
             self._owner = os.open("owner", _DIR, dir_fd=self._root)
             _mount_match(self._owner, self._mount_id)
             self._verify_owner()
+            check = ScopeCheck.DELEGATION
+            if os.getxattr(self._root, "user.delegate") != b"1":
+                raise ContainmentError()
+            check = ScopeCheck.TOPOLOGY
             if (
-                os.getxattr(self._root, "user.delegate") != b"1"
-                or _dirs(self._root) != {"owner"}
+                _dirs(self._root) != {"owner"}
                 or _dirs(self._owner)
                 or _read(self._root, "cgroup.type") != "domain"
-                or not _CONTROLLERS <= set(_read(self._root, "cgroup.controllers").split())
-                or _read(self._root, "cgroup.subtree_control")
-                or _read(self._root, "cgroup.procs")
-                or _read(self._owner, "cgroup.procs") != str(self._pid)
             ):
                 raise ContainmentError()
+            check = ScopeCheck.CONTROLLERS
+            if not _CONTROLLERS <= set(_read(self._root, "cgroup.controllers").split()) or _read(
+                self._root, "cgroup.subtree_control"
+            ):
+                raise ContainmentError()
+            check = ScopeCheck.INITIAL_MEMBERSHIP
+            if _read(self._root, "cgroup.procs") or _read(self._owner, "cgroup.procs") != str(
+                self._pid
+            ):
+                raise ContainmentError()
+            check = ScopeCheck.OUTER_LIMITS
             _check_fields(self._root, OUTER.fields())
         except BaseException as error:
             self.close()
             if isinstance(error, Exception):
-                raise ContainmentError() from None
+                raise ContainmentError(check) from None
             raise
 
     def _verify_owner(self) -> None:

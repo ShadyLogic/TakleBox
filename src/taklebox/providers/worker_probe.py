@@ -2,11 +2,14 @@
 
 import argparse
 import os
+import stat
 import subprocess
 import time
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
-from taklebox.providers.worker_cgroup import ContainmentError, ExclusiveScope
+from taklebox.providers.worker_cgroup import ContainmentError, ExclusiveScope, ScopeCheck
 from taklebox.providers.worker_child import OwnedChild
 from taklebox.providers.worker_incident import IncidentLease
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState, CleanupSupervisor
@@ -169,7 +172,53 @@ class FixtureWorker:
             self._process.stdout.close()
 
 
-def run_fixture(owner: str, directory: Path) -> None:
+class ProbeStage(StrEnum):
+    STORAGE = "storage"
+    SCOPE = "scope"
+    INCIDENT = "incident"
+    CREATE = "create"
+    BOOTSTRAP = "bootstrap"
+    ATTACH_RELEASE = "attach-release"
+    SUPERVISION = "supervision"
+    RESOLVE = "resolve"
+
+
+@dataclass(slots=True)
+class ProbeProgress:
+    stage: ProbeStage = ProbeStage.STORAGE
+
+
+def _check_storage(directory: Path) -> None:
+    if (
+        not directory.is_absolute()
+        or directory.resolve(strict=True) != directory
+        or directory.stat().st_dev == Path("/").stat().st_dev
+        or os.geteuid() == 0
+    ):
+        raise ContainmentError()
+
+
+def preflight(owner: str, directory: Path, progress: ProbeProgress) -> None:
+    """Read-only owner-side checks; no lease, cgroup writes or worker launch."""
+    progress.stage = ProbeStage.STORAGE
+    _check_storage(directory)
+    progress.stage = ProbeStage.SCOPE
+    scope = ExclusiveScope(owner)
+    try:
+        progress.stage = ProbeStage.INCIDENT
+        info = directory.stat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700
+            or any(directory.iterdir())
+        ):
+            raise ContainmentError()
+    finally:
+        scope.close()
+
+
+def run_fixture(owner: str, directory: Path, *, progress: ProbeProgress | None = None) -> None:
     """One tiny standalone C1 smoke, only inside the exact dedicated user unit.
 
     Require a canonical directory on non-root storage; the operator must
@@ -178,22 +227,22 @@ def run_fixture(owner: str, directory: Path) -> None:
     the child independently; manager fallback and owner-death tests are later
     gates. On any ambiguity, leave marker and exit nonzero for unit cleanup.
     """
-    if (
-        not directory.is_absolute()
-        or directory.resolve(strict=True) != directory
-        or directory.stat().st_dev == Path("/").stat().st_dev
-        or os.geteuid() == 0
-    ):
-        raise ContainmentError()
+    progress = progress if progress is not None else ProbeProgress()
+    progress.stage = ProbeStage.STORAGE
+    _check_storage(directory)
     start = time.monotonic_ns()
     boot_ceiling = time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 10_000_000_000
     work_deadline = start + 5_000_000_000
     session_deadline = start + 10_000_000_000
+    progress.stage = ProbeStage.SCOPE
     scope = ExclusiveScope(owner)
     try:
+        progress.stage = ProbeStage.INCIDENT
         lease = IncidentLease(directory, owner)
         try:
+            progress.stage = ProbeStage.CREATE
             scope.create()
+            progress.stage = ProbeStage.BOOTSTRAP
             argv = fixture_argv()
             process = subprocess.Popen(
                 ("/usr/bin/python3", "-I", "-S", "-B", "-c", _BOOTSTRAP, *argv),
@@ -215,9 +264,11 @@ def run_fixture(owner: str, directory: Path) -> None:
                     worker.close_input,
                 )
                 try:
+                    progress.stage = ProbeStage.ATTACH_RELEASE
                     if time.monotonic_ns() >= work_deadline:
                         raise ContainmentError()
                     worker.release(work_deadline, boot_ceiling - 5_000_000_000)
+                    progress.stage = ProbeStage.SUPERVISION
                     while True:
                         boot_now = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
                         if boot_now >= boot_ceiling:
@@ -233,6 +284,7 @@ def run_fixture(owner: str, directory: Path) -> None:
                             evidence = supervisor.clean_evidence
                             if evidence is None:
                                 raise ContainmentError()
+                            progress.stage = ProbeStage.RESOLVE
                             lease.resolve(evidence, supervisor.cleanup_deadline_ns)
                             return
                         time.sleep(0.02)
@@ -253,14 +305,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Fixed rootless containment smoke; no inference")
     parser.add_argument("--owner", required=True)
     parser.add_argument("--incident-directory", required=True, type=Path)
-    parser.add_argument("--confirm-synthetic", action="store_true", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--confirm-synthetic", action="store_true")
+    mode.add_argument("--preflight-only", action="store_true")
     args = parser.parse_args()
+    progress = ProbeProgress()
     try:
-        run_fixture(args.owner, args.incident_directory)
-    except Exception:
-        print("BLOCKED: containment smoke incomplete; reconcile unresolved ownership")
+        if args.preflight_only:
+            preflight(args.owner, args.incident_directory, progress)
+        else:
+            run_fixture(args.owner, args.incident_directory, progress=progress)
+    except Exception as error:
+        check = error.check if type(error) is ContainmentError else ScopeCheck.UNSPECIFIED
+        print(f"BLOCKED: stage={progress.stage.value} scope={check.value}; stop and reconcile")
         return 1
-    print("PASS: fixed containment smoke only; native qualification NOT RUN")
+    if args.preflight_only:
+        print("PASS: read-only containment preflight; worker NOT RUN")
+    else:
+        print("PASS: fixed containment smoke only; native qualification NOT RUN")
     return 0
 
 
