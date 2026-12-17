@@ -13,13 +13,14 @@ from taklebox.providers.worker_cgroup import (
     WORKER,
     ContainmentError,
     ExclusiveScope,
+    ScopeCheck,
     membership,
     mount_id,
 )
 from taklebox.providers.worker_child import OwnedChild
 from taklebox.providers.worker_incident import IncidentError, IncidentLease
 from taklebox.providers.worker_owner import HEARTBEAT_NS, OwnerError, OwnerWatchdog
-from taklebox.providers.worker_probe import fixture_argv
+from taklebox.providers.worker_probe import ProbeProgress, ProbeStage, fixture_argv, main, preflight
 from taklebox.providers.worker_supervision import CleanupEvidence, CleanupState
 
 OWNER = "a" * 64
@@ -75,9 +76,10 @@ def test_shared_scope_refused_before_opening_or_mutating() -> None:
     with (
         patch("taklebox.providers.worker_cgroup._proc", return_value="0::/shared/owner"),
         patch("taklebox.providers.worker_cgroup._write") as write,
-        pytest.raises(ContainmentError),
+        pytest.raises(ContainmentError) as caught,
     ):
         ExclusiveScope(OWNER)
+    assert caught.value.check == ScopeCheck.MEMBERSHIP
     write.assert_not_called()
 
 
@@ -414,3 +416,75 @@ def test_suspend_reserves_final_five_seconds_for_cleanup(tmp_path: Path) -> None
         assert (directory / MARKER).exists()
     finally:
         lease.close()
+
+
+def test_preflight_never_acquires_or_launches(tmp_path: Path) -> None:
+    directory = private_dir(tmp_path)
+    progress = ProbeProgress()
+    with (
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch("taklebox.providers.worker_probe.ExclusiveScope") as scope,
+        patch("taklebox.providers.worker_probe.IncidentLease") as lease,
+        patch("taklebox.providers.worker_probe.subprocess.Popen") as launch,
+    ):
+        preflight(OWNER, directory, progress)
+        assert progress.stage == ProbeStage.INCIDENT
+        scope.return_value.close.assert_called_once()
+        scope.return_value.create.assert_not_called()
+        scope.return_value.attach.assert_not_called()
+        lease.assert_not_called()
+        launch.assert_not_called()
+        (directory / MARKER).write_text("unresolved")
+        with pytest.raises(ContainmentError):
+            preflight(OWNER, directory, progress)
+        assert (directory / MARKER).read_text() == "unresolved"
+        lease.assert_not_called()
+        launch.assert_not_called()
+
+
+def test_preflight_failure_reports_fixed_scope_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = private_dir(tmp_path)
+    args = [
+        "worker_probe",
+        "--preflight-only",
+        "--owner",
+        OWNER,
+        "--incident-directory",
+        str(directory),
+    ]
+    with (
+        patch.object(sys, "argv", args),
+        patch("taklebox.providers.worker_probe._check_storage"),
+        patch(
+            "taklebox.providers.worker_probe.ExclusiveScope",
+            side_effect=ContainmentError(ScopeCheck.DELEGATION),
+        ),
+        patch("taklebox.providers.worker_probe.run_fixture") as launch,
+    ):
+        assert main() == 1
+        launch.assert_not_called()
+    assert capsys.readouterr().out == "BLOCKED: stage=scope scope=delegation; stop and reconcile\n"
+
+
+def test_preflight_does_not_echo_exception_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [
+        "worker_probe",
+        "--preflight-only",
+        "--owner",
+        OWNER,
+        "--incident-directory",
+        str(tmp_path),
+    ]
+    with (
+        patch.object(sys, "argv", args),
+        patch(
+            "taklebox.providers.worker_probe._check_storage",
+            side_effect=OSError("private-path-canary"),
+        ),
+    ):
+        assert main() == 1
+    assert capsys.readouterr().out == "BLOCKED: stage=storage scope=unspecified; stop and reconcile\n"
